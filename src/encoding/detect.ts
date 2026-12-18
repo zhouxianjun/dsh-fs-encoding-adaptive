@@ -7,12 +7,12 @@ import {
   encodeTextRaw,
   hasNonAsciiByte,
   hasUtf8Bom,
-  normalizeEncodingName,
   normalizeEol,
   normalizeLineEndings,
   restoreEol,
 } from './codecs.js';
 import type { EolStyle, NonUtf8Encoding } from './codecs.js';
+import { chooseCandidateEncoding } from './candidates.js';
 import { matchEncodingOverride } from './overrides.js';
 import type { CompiledEncodingOverride } from './overrides.js';
 
@@ -322,53 +322,21 @@ export function detectNonUtf8EncodingWithPreference(
     throw new FsError(`File appears to be binary: ${filePath}`, 'FS_NOT_TEXT');
   }
 
-  const topConfidence = topMatch?.confidence ?? 0;
-
-  for (const m of matches) {
-    const rawName = m.name.toLowerCase();
-    // Skip UTF-8/ASCII since super already tried UTF-8 (unless pure ASCII falls into binary earlier)
-    if (rawName === 'utf-8' || rawName === 'ascii') {
-      continue;
-    }
-
-    // chardet reports GB18030 for both GBK and GB18030: prefer 'gbk' when raw round-trips in GBK.
-    if (rawName === 'gb18030' || rawName === 'gbk' || rawName === 'gb2312') {
-      if (roundTripsCleanly(raw, 'gbk', false)) {
-        return {
-          encoding: 'gbk',
-          hasBom: false,
-          confident: m.confidence >= CONFIDENCE_THRESHOLD && m.confidence >= topConfidence - 15,
-          source: 'chardet',
-        };
-      }
-      if (roundTripsCleanly(raw, 'gb18030', false)) {
-        return {
-          encoding: 'gb18030',
-          hasBom: false,
-          confident: m.confidence >= CONFIDENCE_THRESHOLD && m.confidence >= topConfidence - 15,
-          source: 'chardet',
-        };
-      }
-      continue;
-    }
-
-    const mapped = normalizeEncodingName(rawName);
-    if (!mapped) {
-      continue;
-    }
-
-    // For ISO-8859-1 vs windows-1252 when C1 bytes 0x80..0x9F exist: avoid strict windows-1252 undefined slots.
-    if (roundTripsCleanly(raw, mapped, false)) {
-      return {
-        encoding: mapped,
-        hasBom: false,
-        confident: m.confidence >= CONFIDENCE_THRESHOLD && m.confidence >= topConfidence - 15,
-        source: 'chardet',
-      };
-    }
+  const choice = chooseCandidateEncoding(raw, matches, (encoding) =>
+    roundTripsCleanly(raw, encoding, false),
+  );
+  if (!choice) {
+    throw new FsError(
+      `Unable to decode file as supported text encoding: ${filePath}`,
+      'FS_NOT_TEXT',
+    );
   }
-
-  throw new FsError(`Unable to decode file as supported text encoding: ${filePath}`, 'FS_NOT_TEXT');
+  return {
+    encoding: choice.encoding,
+    hasBom: false,
+    confident: choice.confident,
+    source: 'chardet',
+  };
 }
 
 export function detectNonUtf8Encoding(

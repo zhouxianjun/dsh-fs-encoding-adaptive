@@ -30,11 +30,13 @@ The project's goal is to preserve official DSH filesystem behavior while extendi
   - Strict write encoding rejects unmappable characters instead of emitting `?` placeholders.
   - `writeBytesAtomic` stages on the same filesystem, preserves existing POSIX file mode, cleans dead-PID `.dsh-enc-tmp-*` directories, and re-checks an expected `FsVersion` before replacement. Creation uses an atomic no-replace `link` operation.
 
-## Search Encoding Detection
+## Automatic Detection and Search
 
 Search first runs the official search, then supplements non-UTF-8 results using byte inspection, BOM detection, and `chardet` candidates. It does not use filesystem encoding rules, resolver callbacks, or the filesystem encoding cache.
 
-UTF-8 is checked first. For other bytes, the plugin validates supported candidates in `chardet` ranking order; GBK is not a default fallback. Automatic detection can misidentify short or ambiguous content: GBK-encoded `FIND_中文` can be interpreted as ISO-8859-1 (`FIND_ÖÐÎÄ`), causing a search for `中文` to miss it. Successful byte round-tripping confirms a reversible interpretation, not the author's intended encoding.
+Existing valid non-ASCII UTF-8 and UTF-8 BOM files still take the native path. Otherwise, filesystem operations keep the existing resolver, configuration, and BOM priority order. For remaining bytes, automatic detection combines `chardet` candidates, bounded non-ASCII sampling, and language evidence about word and character coherence; a candidate must round-trip its bytes, and ordinary automatic write confidence additionally requires it to strictly outscore any distinct alternative, while a tie can still be read. Reading guesses and mutability confidence are independent, so a low-confidence reading requires an explicit encoding to be modified. Low confidence covers a lone short CJK word without other context and repeated accented words; a single accented Latin word can authorize writes when the statistics agree and no other natural fragment reading competes. Weak or short samples may be misidentified. Search uses its own sampling and is independent of configuration.
+
+See [Automatic Encoding Detection Algorithm](./docs/encoding-detection.md) for the full pipeline, scoring formulas, confidence gates, and maintenance invariants.
 
 ## Supported 16 Non-UTF-8 Encodings
 

@@ -232,6 +232,20 @@ describe('Encoding-aware grep interception (tools/execute)', () => {
     }
   });
 
+  it('finds a sparse GBK phrase in an otherwise ASCII Java file', async () => {
+    const workspace = await makeTempDir();
+    const line = 'class Demo { String message = "你好，世界！"; }';
+    await fs.promises.writeFile(path.join(workspace, 'Demo.java'), iconv.encode(line, 'gbk'));
+    const { tools } = await setupSearchHarness(workspace);
+    const result = await runGrep(
+      tools,
+      'gbk-java',
+      { pattern: '你好', path: workspace },
+      new AbortController().signal,
+    );
+    expect(result.value).toMatchObject({ matches: [{ line, lineNumber: 1 }] });
+  });
+
   it('respects official 250-match cap and spill file generation when merged non-UTF-8 results exceed GREP_MAX_MATCHES', async () => {
     const workspace = await makeTempDir();
     const lines = ['// 这是用于测试超限截断的 GBK 中文源文件'];

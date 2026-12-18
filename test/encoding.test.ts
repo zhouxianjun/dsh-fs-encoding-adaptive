@@ -13,6 +13,7 @@ import {
   isValidUtf8Text,
 } from '../src/encoding/index.js';
 import type { NonUtf8Encoding } from '../src/encoding/index.js';
+import { chooseCandidateEncoding } from '../src/encoding/candidates.js';
 
 function expectFsError(fn: () => unknown, code: string): void {
   let caught: unknown;
@@ -183,7 +184,145 @@ describe('encoding detection, round-trip safety, and cache', () => {
     expectFsError(() => detectNonUtf8Encoding(oddUtf16, 'odd.txt'), 'FS_NOT_TEXT');
   });
 
+  it('recognizes sparse GBK words even when the ASCII source strongly favors Latin-1', () => {
+    const source = 'class A { String s = "用户"; }';
+    const bytes = iconv.encode(source, 'gbk');
+    expect(decodeAndValidateNonUtf8(bytes, 'A.java')).toMatchObject({
+      encoding: 'gbk',
+      text: source,
+      confident: true,
+    });
+    const latin = compileEncodingOverrides({ '*.java': 'iso-8859-1' });
+    expect(decodeAndValidateNonUtf8(bytes, 'A.java', latin).text).toBe(bytes.toString('latin1'));
+
+    // Multibyte text adjacent to an ASCII identifier must not be rewarded as an accented Latin word.
+    const adjacent = 'class A { String foo中文 = "bar"; }';
+    expect(decodeAndValidateNonUtf8(iconv.encode(adjacent, 'gbk'), 'A.java')).toMatchObject({
+      encoding: 'gbk',
+      text: adjacent,
+    });
+
+    // Single-character Han tokens alongside a real phrase must not lose to EUC-KR noise.
+    for (const mixedHan of [
+      'class A { // 第 1 章：用户管理\n    int count = 1;\n}\n',
+      'class A { // 订单管理（第 1 步）\n    int count = 1;\n}\n',
+    ]) {
+      expect(decodeAndValidateNonUtf8(iconv.encode(mixedHan, 'gbk'), 'A.java')).toMatchObject({
+        encoding: 'gbk',
+        text: mixedHan,
+      });
+    }
+
+    // Real EUC-KR text with occasional Hanja still detects cleanly as EUC-KR.
+    const koreanWithHanja = 'class A { // 한국어(韓國語) 문서입니다\n    int count = 1;\n}\n';
+    expect(
+      decodeAndValidateNonUtf8(iconv.encode(koreanWithHanja, 'euc-kr'), 'A.java'),
+    ).toMatchObject({
+      encoding: 'euc-kr',
+      text: koreanWithHanja,
+      confident: true,
+    });
+  });
+
+  it('keeps alias-only candidates scaled down when fragment sampling falls back on an oversized token', () => {
+    const oversizedToken = Buffer.alloc(17000, 0xe9);
+    const choice = chooseCandidateEncoding(
+      oversizedToken,
+      [
+        { name: 'ISO-8859-2', confidence: 60 },
+        { name: 'windows-1252', confidence: 50 },
+      ],
+      () => true,
+    );
+    expect(choice).toEqual({ encoding: 'windows-1252', confident: true });
+  });
+
+  it('checks fragments beyond the detector sample before trusting a GBK interpretation', () => {
+    const fields = Array.from(
+      { length: 2500 },
+      (_, i) => `    private final int x${i} = ${i};\n`,
+    ).join('');
+    const source = `class A {\n    // 自定义参数类型注解校验规则\n${fields}}\n`;
+    expect(decodeAndValidateNonUtf8(iconv.encode(source, 'gbk'), 'A.java').text).toBe(source);
+
+    // The first comment reads like Chinese text in GBK. A later Latin-1 pair
+    // also round-trips through GBK, but reads as unrelated characters rather
+    // than natural words.
+    const latin = `class A {\n    // ÖÐÎÄ\n${fields}    // àé\n}\n`;
+    expect(decodeAndValidateNonUtf8(Buffer.from(latin, 'latin1'), 'A.java').text).toBe(latin);
+  });
+
+  it('keeps Western text and other East Asian text from being decoded as GBK', () => {
+    for (const word of ['café', 'ÅÄÖÜ', 'àéèù', 'ÖÐ ÎÄ']) {
+      const source = `public class Demo { // ${word}\n    int count = 1;\n}\n`;
+      expect(decodeAndValidateNonUtf8(Buffer.from(source, 'latin1'), 'Demo.java').text).toBe(
+        source,
+      );
+    }
+    for (const [encoding, word] of [
+      ['big5', '測試'],
+      ['euc-kr', '한글'],
+      ['shift_jis', '日本語'],
+    ] as const) {
+      const bytes = iconv.encode(`class A { String s = "${word}"; }`, encoding);
+      expect(detectNonUtf8Encoding(bytes, 'A.java').encoding).not.toBe('gbk');
+    }
+  });
+
+  it('does not authorize writes from one repeated accented word', () => {
+    // The same bytes read as different text under other single-byte tables;
+    // repeating one word must not create independent language evidence.
+    const line = '    String note = "příliš";\n';
+    const source = `class Notes {\n${line.repeat(4)}}\n`;
+    const bytes = iconv.encode(source, 'windows-1250');
+    const decoded = decodeAndValidateNonUtf8(bytes, 'notes.txt');
+    expect(decoded.confident).toBe(false);
+    expectFsError(() => assertLosslessMutationReady(bytes, decoded, 'notes.txt'), 'FS_NOT_TEXT');
+  });
+
+  it('does not authorize a lone accented word when an alias reading is also natural', () => {
+    const source = 'public class Demo { // účet\r\n    int count = 1;\r\n}\r\n';
+    const bytes = iconv.encode(source, 'windows-1250');
+    const decoded = decodeAndValidateNonUtf8(bytes, 'Demo.java');
+    if (decoded.encoding !== 'windows-1250') {
+      // A misread such as ISO-8859-1 `úèet` must stay read-only.
+      expect(decoded.confident).toBe(false);
+    }
+  });
+
+  it.each([
+    ['big5', '繁體中文說明', false],
+    ['shift_jis', '日本語の説明', false],
+    ['euc-kr', '사용자 정보', false],
+    ['gbk', '用户', true],
+  ] as const)(
+    'reads %s words in English source the same with or without comment markers',
+    (encoding, word, checkConfidence) => {
+      const marked = `public class Demo {\n    // ${word}\n    int count = 1;\n}\n`;
+      const unmarked = marked.replace('// ', '   ');
+      expect(unmarked).toHaveLength(marked.length);
+      const markedDecoded = decodeAndValidateNonUtf8(iconv.encode(marked, encoding), 'Demo.txt');
+      const unmarkedDecoded = decodeAndValidateNonUtf8(
+        iconv.encode(unmarked, encoding),
+        'Demo.txt',
+      );
+      expect(markedDecoded.text).toBe(marked);
+      expect(unmarkedDecoded.text).toBe(unmarked);
+      if (checkConfidence) {
+        expect(unmarkedDecoded.confident).toBe(markedDecoded.confident);
+      }
+    },
+  );
+
   it('marks very short ambiguous buffers low-confidence unless overridden via glob config', () => {
+    const prefixed = iconv.encode('FIND_中文', 'gbk');
+    const readable = decodeAndValidateNonUtf8(prefixed, 'short.txt');
+    expect(readable.text).toBe('FIND_中文');
+    expectFsError(
+      () => assertLosslessMutationReady(prefixed, readable, 'short.txt'),
+      'FS_NOT_TEXT',
+    );
+
     const shortGbk = iconv.encode('你好', 'gbk');
     const decodedLow = decodeAndValidateNonUtf8(shortGbk, 'nested/short.csv');
     expect(decodedLow.confident).toBe(false);
@@ -199,6 +338,21 @@ describe('encoding detection, round-trip safety, and cache', () => {
     expect(decodedOverride.source).toBe('override');
     expect(decodedOverride.text).toBe('你好');
     assertLosslessMutationReady(shortGbk, decodedOverride, 'nested/short.csv');
+  });
+
+  it('authorizes a short multi-character GBK word while one padded short word stays low-confidence', () => {
+    const word = iconv.encode('订单管理', 'gbk');
+    const detected = decodeAndValidateNonUtf8(word, 'word.txt');
+    expect(detected).toMatchObject({ encoding: 'gbk', text: '订单管理', confident: true });
+    assertLosslessMutationReady(word, detected, 'word.txt');
+
+    for (const text of ['你好', ' '.repeat(20) + '你好']) {
+      const bytes = iconv.encode(text, 'gbk');
+      const decoded = decodeAndValidateNonUtf8(bytes, 'padded.txt');
+      expect(decoded.text).toBe(text);
+      expect(decoded.confident).toBe(false);
+      expectFsError(() => assertLosslessMutationReady(bytes, decoded, 'padded.txt'), 'FS_NOT_TEXT');
+    }
   });
 
   it('refuses mixed line endings in full-pipeline mutation gate and rejects unmappable chars on encode', () => {

@@ -53,6 +53,81 @@ describe('EncodingAdaptiveLocalFileSystem', () => {
     );
   });
 
+  it.each([
+    ['中文', '计数器'],
+    ['登录', '登录计数'],
+  ] as const)(
+    'reads and edits the short GBK comment %s in ASCII Java source without a rule',
+    async (word, replacement) => {
+      const dir = await makeTempDir();
+      const { adaptive } = makeAdaptive(dir);
+      const file = path.join(dir, 'Demo.java');
+      const source = `public class Demo { // ${word}\r\n    int count = 1;\r\n}\r\n`;
+      await fs.promises.writeFile(file, iconv.encode(source, 'gbk'));
+      const target = await adaptive.resolve(file);
+
+      expect(await adaptive.readText(target)).toBe(source);
+      await adaptive.editText(target, {
+        oldString: word,
+        newString: replacement,
+        replaceAll: false,
+      });
+      const expected = iconv.encode(source.replace(word, replacement), 'gbk');
+      expect(await fs.promises.readFile(file)).toEqual(expected);
+
+      await expect(
+        adaptive.editText(target, { oldString: replacement, newString: '🚀', replaceAll: false }),
+      ).rejects.toMatchObject({ code: 'FS_IO_ERROR' });
+      expect(await fs.promises.readFile(file)).toEqual(expected);
+    },
+  );
+
+  it('refuses to edit a misread short Shift_JIS comment in ASCII Java source', async () => {
+    const dir = await makeTempDir();
+    const { adaptive } = makeAdaptive(dir);
+    const file = path.join(dir, 'Demo.java');
+    const source = 'public class Demo { // 名前\r\n    int count = 1;\r\n}\r\n';
+    const bytes = iconv.encode(source, 'shift_jis');
+    await fs.promises.writeFile(file, bytes);
+    const target = await adaptive.resolve(file);
+
+    await expect(
+      adaptive.editText(target, { oldString: '名前', newString: '名称', replaceAll: false }),
+    ).rejects.toMatchObject({ code: 'FS_NOT_TEXT' });
+    expect(await fs.promises.readFile(file)).toEqual(bytes);
+  });
+
+  it('reads and edits a short multi-character GBK word without a rule', async () => {
+    const dir = await makeTempDir();
+    const { adaptive } = makeAdaptive(dir);
+    const file = path.join(dir, 'word.txt');
+    await fs.promises.writeFile(file, iconv.encode('订单管理', 'gbk'));
+    const target = await adaptive.resolve(file);
+
+    expect(await adaptive.readText(target)).toBe('订单管理');
+    await adaptive.editText(target, {
+      oldString: '订单管理',
+      newString: '用户管理',
+      replaceAll: false,
+    });
+    expect(await fs.promises.readFile(file)).toEqual(iconv.encode('用户管理', 'gbk'));
+  });
+
+  it('reads and edits a single accented ISO-8859-1 word without a rule', async () => {
+    const dir = await makeTempDir();
+    const { adaptive } = makeAdaptive(dir);
+    const file = path.join(dir, 'title.js');
+    const source = "const title = 'façade';";
+    await fs.promises.writeFile(file, iconv.encode(source, 'iso-8859-1'));
+    const target = await adaptive.resolve(file);
+
+    expect(await adaptive.readText(target)).toBe(source);
+    await adaptive.editText(target, { oldString: 'façade', newString: 'naïve', replaceAll: false });
+    expect(await fs.promises.readFile(file)).toEqual(
+      iconv.encode(source.replace('façade', 'naïve'), 'iso-8859-1'),
+    );
+  });
+
   it('GBK file after editText remains GBK on disk and mutates ONLY the target byte region (LF & CRLF)', async () => {
     const dir = await makeTempDir();
     const { adaptive } = makeAdaptive(dir);
@@ -615,6 +690,17 @@ describe('EncodingAdaptiveLocalFileSystem', () => {
     await expect(adaptive.writeText(lowConfTarget, '覆盖内容')).rejects.toMatchObject({
       code: 'FS_NOT_TEXT',
     });
+
+    // A weak short candidate with ASCII prefix must still be rejected rather than
+    // falling back to UTF-8 and overwriting the original bytes.
+    const weakShortPath = path.join(dir, 'weak-short-conf.txt');
+    const weakShortBytes = iconv.encode('FIND_中文', 'gbk');
+    await fs.promises.writeFile(weakShortPath, weakShortBytes);
+    const weakShortTarget = await adaptive.resolve(weakShortPath);
+    await expect(adaptive.writeText(weakShortTarget, '覆盖内容')).rejects.toMatchObject({
+      code: 'FS_NOT_TEXT',
+    });
+    expect(await fs.promises.readFile(weakShortPath)).toEqual(weakShortBytes);
 
     // Write-only 0o200 file succeeds via official fallback with before: null (non-root)
     if (process.getuid?.() !== 0) {
