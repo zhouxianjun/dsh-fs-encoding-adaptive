@@ -21,7 +21,7 @@
   - 普通 `moveFile` 保留源文件字节与编码，不会按目标路径规则自动转码。
 - **显式文件创建（`ctx.fsEncoding.createText`）**：使用显式 `'utf8' | NonUtf8Encoding` 创建新文件（`createIfAbsent` 语义：若常规文件已存在则抛出 `FS_NOT_OBSERVED`），不自动添加 BOM，并在 UTF-8 与非 UTF-8 路径上均强制执行 `sandboxPolicy`（`checkedTarget`）约束。
 - **不访问私有成员的单继承链**：`EncodingAdaptiveSandboxedFileSystem` 继承自 `EncodingAdaptiveLocalFileSystem`（后者继承官方 `LocalFileSystem`），仅委托公开 API，并将与上游同步的辅助逻辑（`sandbox-fence.ts` 与 `atomic-write.ts`）隔离在 `src/upstream/` 下。
-- **不替换官方工具的两段式模型引导**：当 `systemPrompt` 挂载时，轻量级且感知可用工具范围的 `tool:fs-encoding-adaptive` 段落会预先告知模型，哪些可见的内置文件系统与检索工具（`read`、`write`、`edit`、`apply_patch`、`str_replace_editor`、`grep`）在基础 UTF-8 工具 Schema 之外支持这 16 种非 UTF-8 编码；通过 `read` 或 `str_replace_editor`（`view`）读取非 UTF-8 文件时，还会附带单文件提示，报告其编码、BOM、换行符及写入安全规则。
+- **不替换官方工具的两段式模型引导**：当 `systemPrompt` 挂载时，轻量级且感知可用工具范围的 `tool:fs-encoding-adaptive` 段落会预先告知模型：可见的内置文件系统与检索工具（`read`、`write`、`edit`、`apply_patch`、`str_replace_editor`、`grep`）在 UTF-8 之外透明支持这 16 种非 UTF-8 编码；局部编辑与整文件 `write` 传入普通 Unicode 文本，自动编码回原有编码并保留 BOM 与换行符，保存前完成严格无损往返校验。通过 `read` 或 `str_replace_editor`（`view`）读取非 UTF-8 文件时，还会附带单文件提示，报告其编码、BOM 状态（`present`/`none`）、换行符、来源、置信度，以及适用时的低置信度或混合换行限制。同一 Agent 对同一文件在这些编码属性不变时只提示一次；属性变化，或 Agent 被重建、压缩、销毁后会再次提示。
 - **无损变更安全（Lossless mutation safety）**：
   - 非 UTF-8 读取通过 `stat1 -> readFile -> stat2` 校验将字节内容与官方 `FsVersion` 配对。
   - 低置信度检测结果会拒绝修改操作，除非通过回调或 `config.encodings` 显式锁定编码。

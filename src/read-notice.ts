@@ -6,7 +6,6 @@ import type { ContextFormed } from '@deepseek-ai/dsh-llm';
 import type {} from '@deepseek-ai/dsh-system-prompt';
 import type {} from '@deepseek-ai/dsh-tools';
 import type {} from '@deepseek-ai/dsh-working-directory';
-import { RG_ENCODING_LABELS } from './encoding/index.js';
 import type { NonUtf8EncodingRecord } from './encoding/index.js';
 import type { EncodingAdaptiveLocalFileSystem } from './fs/index.js';
 
@@ -20,7 +19,7 @@ const ENCODING_PROMPT_TOOLS = [
 ] as const;
 
 const ENCODING_PROMPT_SECTION_TEXT =
-  "Beyond their base UTF-8 tool schemas, `read`, `write`, `edit`, `apply_patch`, `str_replace_editor`, and `grep` are backed by `fs-encoding-adaptive` and support UTF-8 (with or without BOM) and 16 non-UTF-8 encodings (`utf16le`, `utf16be`, `gbk`, `gb18030`, `big5`, `shift_jis`, `euc-kr`, `windows-1250` through `windows-1257`, and `iso-8859-1`). Use these built-in tools directly on files in these encodings instead of shelling out to Python or PowerShell to avoid garbled text. Reading a non-UTF-8 file with `read` or `str_replace_editor` (`view`) attaches an encoding notice with its detected or configured encoding, BOM, and line endings (`LF`, `CRLF`, `CR`, or `MIXED`); in-place edits and writes preserve the file's encoding, BOM, and line endings with strict lossless round-trip verification (use external scripts or create a new target file only when converting between encodings or handling encodings outside the supported 16). `grep` automatically searches both UTF-8 and supported non-UTF-8 files via BOM and byte detection.";
+  "Beyond their base UTF-8 tool schemas, `read`, `write`, `edit`, `apply_patch`, `str_replace_editor`, and `grep` transparently support UTF-8 (with or without BOM) and 16 non-UTF-8 encodings (`utf16le`, `utf16be`, `gbk`, `gb18030`, `big5`, `shift_jis`, `euc-kr`, `windows-1250` through `windows-1257`, and `iso-8859-1`). Use them directly on these files; pass ordinary Unicode text to both partial edits and full-file `write`. Writes and edits automatically re-encode to the file's original encoding, preserve BOM and line endings, and verify a strict lossless round-trip before saving (unmappable characters fail without modifying the file). Reading a non-UTF-8 file attaches an encoding notice with its encoding, BOM, and line endings; `grep` automatically searches both UTF-8 and supported non-UTF-8 files.";
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -34,22 +33,100 @@ declare module '@deepseek-ai/dsh-llm' {
  * Formats the post-read encoding notice injected for non-UTF-8 files.
  */
 export function formatEncodingNotice(filePath: string, rec: NonUtf8EncodingRecord): string {
-  const bomNote = rec.hasBom ? ', BOM' : '';
-  const confidenceGate = rec.confident
-    ? ''
-    : ` [low confidence — mutations are refused until an encodings override is configured for "${filePath}"]`;
-  const originPhrase =
-    rec.source === 'callback' || rec.source === 'override'
-      ? `is handled as ${rec.encoding}${bomNote} via rule`
-      : `was decoded from ${rec.encoding}${bomNote}`;
-  const header = `File "${filePath}" ${originPhrase} (ripgrep label: ${RG_ENCODING_LABELS[rec.encoding]}, EOL: ${rec.eol.toUpperCase()}, source: ${rec.source})${confidenceGate}.`;
+  const bomStatus = rec.hasBom ? 'present' : 'none';
+  const eolLabel = rec.eol.toUpperCase();
+  const confidence = rec.confident ? 'high confidence' : 'low confidence';
+  let notice: string;
 
-  const eolRule =
-    rec.eol === 'mixed'
-      ? `${rec.confident ? 'Targeted edits' : 'Once configured, targeted edits still'} refuse mixed line endings; under the current filesystem configuration, full-file writes target ${rec.hasBom ? 'this encoding and BOM' : 'this encoding'} (using the written line endings)`
-      : `${rec.confident ? 'Under the current filesystem configuration, edits and overwrites' : 'Once configured, edits and overwrites'} (including full-file writes) target ${rec.hasBom ? 'this encoding, BOM, and line endings' : 'this encoding and line endings'}`;
+  switch (rec.source) {
+    case 'override':
+      notice = `File "${filePath}" is handled as ${rec.encoding} via configured rule (BOM: ${bomStatus}, EOL: ${eolLabel}).`;
+      break;
+    case 'callback':
+      notice = `File "${filePath}" is handled as ${rec.encoding} via resolver callback (BOM: ${bomStatus}, EOL: ${eolLabel}).`;
+      break;
+    case 'explicit':
+      notice = `File "${filePath}" uses ${rec.encoding} via explicit encoding (BOM: ${bomStatus}, EOL: ${eolLabel}).`;
+      break;
+    case 'bom':
+      notice = `File "${filePath}" was decoded from ${rec.encoding} (BOM: ${bomStatus}, EOL: ${eolLabel}, ${confidence}).`;
+      break;
+    case 'chardet':
+      notice = `File "${filePath}" was decoded from ${rec.encoding} (BOM: ${bomStatus}, EOL: ${eolLabel}, auto-detected, ${confidence}).`;
+      break;
+  }
 
-  return `${header} ${eolRule}, with strict lossless round-trip verification (rejecting unmappable characters without modifying the file).`;
+  if (!rec.confident) {
+    notice += ` Low confidence: mutations are refused until an encodings override is configured for "${filePath}".`;
+  }
+  if (rec.eol === 'mixed') {
+    notice +=
+      ' Mixed line endings: targeted edits are refused; full-file writes use the written line endings.';
+  }
+
+  return notice;
+}
+
+const MAX_TRACKED_AGENTS = 256;
+const MAX_TRACKED_FILES_PER_AGENT = 1000;
+
+/**
+ * Identity of the notice-relevant encoding state. `version` is excluded so
+ * ordinary content edits and paged reads of the same file stay quiet.
+ */
+function encodingFingerprint(rec: NonUtf8EncodingRecord): string {
+  return `${rec.encoding}|${rec.hasBom}|${rec.eol}|${rec.confident}|${rec.source}`;
+}
+
+/** Reads a recorded fingerprint and refreshes recency at both agent and file levels. */
+function recalledFingerprint(
+  seenByAgent: Map<string, Map<string, string>>,
+  agentId: string,
+  targetKey: string,
+): string | undefined {
+  const seenFiles = seenByAgent.get(agentId);
+  const fingerprint = seenFiles?.get(targetKey);
+  if (seenFiles === undefined || fingerprint === undefined) {
+    return undefined;
+  }
+  seenByAgent.delete(agentId);
+  seenByAgent.set(agentId, seenFiles);
+  seenFiles.delete(targetKey);
+  seenFiles.set(targetKey, fingerprint);
+  return fingerprint;
+}
+
+/** Records a fingerprint, evicting the oldest agent or file beyond the bounds. */
+function rememberFingerprint(
+  seenByAgent: Map<string, Map<string, string>>,
+  agentId: string,
+  targetKey: string,
+  fingerprint: string,
+): void {
+  let seenFiles = seenByAgent.get(agentId);
+  if (seenFiles !== undefined) {
+    seenByAgent.delete(agentId);
+  } else {
+    seenFiles = new Map();
+    while (seenByAgent.size >= MAX_TRACKED_AGENTS) {
+      const oldestAgent = seenByAgent.keys().next().value;
+      if (oldestAgent === undefined) {
+        break;
+      }
+      seenByAgent.delete(oldestAgent);
+    }
+  }
+  seenByAgent.set(agentId, seenFiles);
+
+  if (seenFiles.has(targetKey)) {
+    seenFiles.delete(targetKey);
+  } else if (seenFiles.size >= MAX_TRACKED_FILES_PER_AGENT) {
+    const oldestFile = seenFiles.keys().next().value;
+    if (oldestFile !== undefined) {
+      seenFiles.delete(oldestFile);
+    }
+  }
+  seenFiles.set(targetKey, fingerprint);
 }
 
 async function resolveReadTarget(ctx: Context, filePath: string, agent: Agent | undefined) {
@@ -98,6 +175,31 @@ export function registerReadEncodingNotice(
   ctx: Context,
   getActiveFs: () => EncodingAdaptiveLocalFileSystem | undefined,
 ): void {
+  const seenByAgent = new Map<string, Map<string, string>>();
+  const forgetAgent = (agentId: string): void => {
+    seenByAgent.delete(agentId);
+  };
+
+  // A fresh, resumed, cleared, or compacted Agent starts without notice state.
+  ctx.on('agent/created', ({ agent }) => {
+    forgetAgent(agent.id);
+    return undefined;
+  });
+  ctx.on('agent/disposed', ({ agent }) => {
+    forgetAgent(agent.id);
+  });
+  // In-place compaction reuses the Agent but starts a new request series.
+  ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next();
+    if (decision.kind === 'enter' && decision.startsRequestSeries) {
+      forgetAgent(payload.agent.id);
+    }
+    return decision;
+  });
+  ctx.effect(() => () => {
+    seenByAgent.clear();
+  });
+
   ctx.on('tools/post-execute', async (exec, result, next) => {
     if (exec.name !== 'read' && exec.name !== 'str_replace_editor') {
       return await next();
@@ -125,7 +227,25 @@ export function registerReadEncodingNotice(
     }
 
     const rec = activeFs.encodingCache.getLatest(target.targetKey);
-    if (!rec || rec.encoding === 'utf8') {
+    if (!rec) {
+      return decision;
+    }
+    if (rec.encoding === 'utf8') {
+      // A file that became UTF-8 must not suppress a notice if it later returns
+      // to the same non-UTF-8 fingerprint.
+      const agentId = exec.agent?.id;
+      if (agentId !== undefined) {
+        seenByAgent.get(agentId)?.delete(target.targetKey);
+      }
+      return decision;
+    }
+
+    const agentId = exec.agent?.id;
+    const fingerprint = encodingFingerprint(rec);
+    if (
+      agentId !== undefined &&
+      recalledFingerprint(seenByAgent, agentId, target.targetKey) === fingerprint
+    ) {
       return decision;
     }
 
@@ -137,6 +257,11 @@ export function registerReadEncodingNotice(
         summary: `Decoded ${target.displayPath} as ${rec.encoding} (${rec.eol.toUpperCase()})`,
       },
     });
+
+    // Record only once the notice is actually attached to this result.
+    if (agentId !== undefined) {
+      rememberFingerprint(seenByAgent, agentId, target.targetKey, fingerprint);
+    }
 
     return {
       ...decision,

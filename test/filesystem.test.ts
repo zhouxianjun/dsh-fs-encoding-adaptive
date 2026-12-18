@@ -46,6 +46,77 @@ describe('EncodingAdaptiveLocalFileSystem', () => {
     return { ctx, adaptive };
   }
 
+  async function setupEncodingTools(dir: string) {
+    const ctx = new Context();
+    ctxs.push(ctx);
+
+    class MockSandboxPolicy extends Service {
+      readonly defaultMode = 'workspace-write';
+      constructor(c: Context) {
+        super(c, 'sandboxPolicy');
+      }
+      resolve() {
+        return { mode: 'workspace-write' as const, workspaceRoot: dir };
+      }
+    }
+
+    ctx.plugin(MockSandboxPolicy);
+    ctx.plugin(SystemPrompt, {});
+    ctx.plugin(ToolsService, {});
+    ctx.plugin(nativeExecutor);
+    await ctx.plugin(encodingPlugin, { sandbox: false, cwd: dir }).await();
+
+    const fsSvc = ctx.fs;
+    const tools = ctx.tools;
+
+    tools.register({
+      name: 'read',
+      description: 'Read a text file',
+      parameters: {
+        type: 'object',
+        properties: { file_path: { type: 'string' } },
+        required: ['file_path'],
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: String(value) }],
+      },
+      async execute(args: unknown) {
+        const { file_path } = args as { file_path: string };
+        const t: FsTarget = await fsSvc.resolve(file_path);
+        const content = await fsSvc.readText(t);
+        return `<path>${file_path}</path>\n<type>file</type>\n<content>\n${content}\n</content>`;
+      },
+    });
+
+    tools.register({
+      name: 'str_replace_editor',
+      description: 'Editor view/replace',
+      parameters: {
+        type: 'object',
+        properties: {
+          command: { type: 'string' },
+          path: { type: 'string' },
+        },
+        required: ['command', 'path'],
+      },
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: String(value) }],
+      },
+      async execute(args: unknown) {
+        const { command, path: p } = args as { command: string; path: string };
+        const t: FsTarget = await fsSvc.resolve(p);
+        if (command === 'view') {
+          return await fsSvc.readText(t);
+        }
+        return 'ok';
+      },
+    });
+
+    return { ctx, tools };
+  }
+
   afterEach(async () => {
     await Promise.all(ctxs.splice(0).map((c) => c.fiber.dispose()));
     await Promise.all(
@@ -449,27 +520,7 @@ describe('EncodingAdaptiveLocalFileSystem', () => {
 
   it('attaches encoding hint in additionalContexts on read tools/post-execute without altering tool content', async () => {
     const dir = await makeTempDir();
-    const ctx = new Context();
-    ctxs.push(ctx);
-
-    class MockSandboxPolicy extends Service {
-      readonly defaultMode = 'workspace-write';
-      constructor(c: Context) {
-        super(c, 'sandboxPolicy');
-      }
-      resolve() {
-        return { mode: 'workspace-write' as const, workspaceRoot: dir };
-      }
-    }
-
-    ctx.plugin(MockSandboxPolicy);
-    ctx.plugin(SystemPrompt, {});
-    ctx.plugin(ToolsService, {});
-    ctx.plugin(nativeExecutor);
-    await ctx.plugin(encodingPlugin, { sandbox: false, cwd: dir }).await();
-
-    const fsSvc = ctx.fs;
-    const tools = ctx.tools;
+    const { tools } = await setupEncodingTools(dir);
 
     const gbkFile = path.join(dir, 'legacy.gbk.txt');
     const utf8BomFile = path.join(dir, 'native-bom.txt');
@@ -479,26 +530,6 @@ describe('EncodingAdaptiveLocalFileSystem', () => {
       utf8BomFile,
       Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('UTF-8 BOM 文本\n', 'utf8')]),
     );
-
-    tools.register({
-      name: 'read',
-      description: 'Read a text file',
-      parameters: {
-        type: 'object',
-        properties: { file_path: { type: 'string' } },
-        required: ['file_path'],
-      },
-      output: {
-        schema: { type: 'string' },
-        render: (_args, value) => [{ type: 'text', text: String(value) }],
-      },
-      async execute(args: unknown) {
-        const { file_path } = args as { file_path: string };
-        const t: FsTarget = await fsSvc.resolve(file_path);
-        const content = await fsSvc.readText(t);
-        return `<path>${file_path}</path>\n<type>file</type>\n<content>\n${content}\n</content>`;
-      },
-    });
 
     const controller = new AbortController();
     const batchGbk = await tools.execute({
@@ -541,31 +572,6 @@ describe('EncodingAdaptiveLocalFileSystem', () => {
     expect(batchBom.additionalContexts).toHaveLength(0);
 
     // Also attach notice on str_replace_editor view command (and skip non-view commands)
-    tools.register({
-      name: 'str_replace_editor',
-      description: 'Editor view/replace',
-      parameters: {
-        type: 'object',
-        properties: {
-          command: { type: 'string' },
-          path: { type: 'string' },
-        },
-        required: ['command', 'path'],
-      },
-      output: {
-        schema: { type: 'string' },
-        render: (_args, value) => [{ type: 'text', text: String(value) }],
-      },
-      async execute(args: unknown) {
-        const { command, path: p } = args as { command: string; path: string };
-        const t: FsTarget = await fsSvc.resolve(p);
-        if (command === 'view') {
-          return await fsSvc.readText(t);
-        }
-        return 'ok';
-      },
-    });
-
     const batchView = await tools.execute({
       calls: [
         {
@@ -609,6 +615,194 @@ describe('EncodingAdaptiveLocalFileSystem', () => {
     expect(lowConfMixedNotice).toContain('BOM');
     expect(lowConfMixedNotice).toContain('MIXED');
     expect(lowConfMixedNotice).toContain('encodings');
+  });
+
+  it('deduplicates read notices per agent and encoding fingerprint across lifecycle resets', async () => {
+    const dir = await makeTempDir();
+    const { ctx, tools } = await setupEncodingTools(dir);
+
+    const file = path.join(dir, 'notice.gbk.txt');
+    const gbkText = '这是一段足够长以便自动探测为 GBK 编码的中文说明文档。\n第二行正文。\n';
+    await fs.promises.writeFile(file, iconv.encode(gbkText, 'gbk'));
+
+    const agentA = { id: 'agent-a' } as never;
+    const agentB = { id: 'agent-b' } as never;
+    const controller = new AbortController();
+    let callIndex = 0;
+
+    const readNotices = async (agent?: unknown) => {
+      const batch = await tools.execute({
+        calls: [
+          {
+            type: 'tool-call',
+            id: ToolCallId(`notice-${callIndex++}`),
+            name: 'read',
+            arguments: JSON.stringify({ file_path: file }),
+          },
+        ],
+        ...(agent !== undefined ? { agent: agent as never } : {}),
+        signal: controller.signal,
+      });
+      expect(batch.results[0]!.result.isError).toBe(false);
+      return batch.results[0]!.result.additionalContexts ?? batch.additionalContexts ?? [];
+    };
+
+    // First read per agent injects once; repeat reads stay quiet.
+    expect(await readNotices(agentA)).toHaveLength(1);
+    expect(await readNotices(agentA)).toHaveLength(0);
+
+    // Content changes alter FsVersion but not the encoding fingerprint.
+    await fs.promises.writeFile(
+      file,
+      iconv.encode('这是修改后的 GBK 中文说明文档内容。\n第二行也更新了。\n', 'gbk'),
+    );
+    expect(await readNotices(agentA)).toHaveLength(0);
+
+    // A different agent has its own notice state.
+    expect(await readNotices(agentB)).toHaveLength(1);
+    expect(await readNotices(agentB)).toHaveLength(0);
+
+    // Changing EOL changes the fingerprint and re-injects the notice.
+    await fs.promises.writeFile(
+      file,
+      iconv.encode('这是改成 CRLF 换行的 GBK 中文说明文档内容。\r\n第二行。\r\n', 'gbk'),
+    );
+    expect(await readNotices(agentA)).toHaveLength(1);
+    expect(await readNotices(agentA)).toHaveLength(0);
+    expect(await readNotices(agentB)).toHaveLength(1);
+    expect(await readNotices(agentB)).toHaveLength(0);
+
+    // Becoming UTF-8 clears the recorded fingerprint; returning to the same
+    // non-UTF-8 fingerprint must inject the notice again.
+    await fs.promises.writeFile(file, '这是改成 UTF-8 的说明文档内容。\r\n第二行。\r\n', 'utf8');
+    expect(await readNotices(agentA)).toHaveLength(0);
+    await fs.promises.writeFile(
+      file,
+      iconv.encode('这是转回 GBK 的说明文档内容。\r\n第二行。\r\n', 'gbk'),
+    );
+    expect(await readNotices(agentA)).toHaveLength(1);
+
+    // Disposal, recreation (e.g. compaction), and request-series starts reset state.
+    ctx.emit('agent/disposed', { agent: agentA as never });
+    expect(await readNotices(agentA)).toHaveLength(1);
+
+    await ctx.serial('agent/created', { agent: agentA as never, source: 'compact' });
+    expect(await readNotices(agentA)).toHaveLength(1);
+
+    const preStepPayload = {
+      agent: agentA as never,
+      messages: [],
+      turn: 1,
+      step: 1,
+      signal: controller.signal,
+      modelSelection: { provider: 'mock', model: 'mock' },
+    };
+    await ctx.waterfall('agent/pre-step', preStepPayload, async () => ({
+      kind: 'enter' as const,
+      messages: [],
+      startsRequestSeries: true as const,
+    }));
+    expect(await readNotices(agentA)).toHaveLength(1);
+
+    // A step that does not start a new request series keeps the recorded state.
+    await ctx.waterfall('agent/pre-step', preStepPayload, async () => ({
+      kind: 'enter' as const,
+      messages: [],
+    }));
+    expect(await readNotices(agentA)).toHaveLength(0);
+
+    // Standalone calls without an agent keep injecting on every read.
+    expect(await readNotices()).toHaveLength(1);
+    expect(await readNotices()).toHaveLength(1);
+
+    // Lifecycle resets on one agent do not clear another agent's state.
+    expect(await readNotices(agentB)).toHaveLength(0);
+  });
+
+  it('formats concise encoding notices and appends only applicable warnings', () => {
+    const ruleNotice = encodingPlugin.formatEncodingNotice('report.csv', {
+      encoding: 'gbk',
+      hasBom: false,
+      eol: 'crlf',
+      confident: true,
+      source: 'override',
+      version: FsVersion('v1'),
+    });
+    expect(ruleNotice).toContain('report.csv');
+    expect(ruleNotice).toContain('gbk');
+    expect(ruleNotice).toContain('BOM: none');
+    expect(ruleNotice).toContain('EOL: CRLF');
+    expect(ruleNotice).toContain('configured rule');
+    expect(ruleNotice).not.toContain('rg:');
+
+    const callbackNotice = encodingPlugin.formatEncodingNotice('callback.csv', {
+      encoding: 'gbk',
+      hasBom: false,
+      eol: 'lf',
+      confident: true,
+      source: 'callback',
+      version: FsVersion('v1'),
+    });
+    expect(callbackNotice).toContain('resolver callback');
+    expect(callbackNotice).toContain('BOM: none');
+    expect(callbackNotice).not.toContain('configured rule');
+
+    const explicitNotice = encodingPlugin.formatEncodingNotice('explicit.csv', {
+      encoding: 'gbk',
+      hasBom: false,
+      eol: 'lf',
+      confident: true,
+      source: 'explicit',
+      version: FsVersion('v1'),
+    });
+    expect(explicitNotice).toContain('explicit encoding');
+    expect(explicitNotice).toContain('EOL: LF');
+
+    const bomNotice = encodingPlugin.formatEncodingNotice('legacy.txt', {
+      encoding: 'utf16le',
+      hasBom: true,
+      eol: 'lf',
+      confident: true,
+      source: 'bom',
+      version: FsVersion('v1'),
+    });
+    expect(bomNotice).toContain('utf16le');
+    expect(bomNotice).toContain('BOM: present');
+    expect(bomNotice).toContain('EOL: LF');
+    expect(bomNotice).toContain('high confidence');
+    expect(bomNotice).not.toContain('auto-detected');
+
+    const lowConfNotice = encodingPlugin.formatEncodingNotice('short.txt', {
+      encoding: 'gbk',
+      hasBom: false,
+      eol: 'lf',
+      confident: false,
+      source: 'chardet',
+      version: FsVersion('v1'),
+    });
+    expect(lowConfNotice).toContain('BOM: none');
+    expect(lowConfNotice).toContain('auto-detected');
+    expect(lowConfNotice).toContain('low confidence');
+    expect(lowConfNotice).toContain('Low confidence');
+    expect(lowConfNotice).toContain('encodings override');
+    expect(lowConfNotice).not.toContain('high confidence');
+    expect(lowConfNotice).not.toContain('Mixed line endings');
+
+    const mixedNotice = encodingPlugin.formatEncodingNotice('mixed.csv', {
+      encoding: 'utf16le',
+      hasBom: true,
+      eol: 'mixed',
+      confident: true,
+      source: 'chardet',
+      version: FsVersion('v1'),
+    });
+    expect(mixedNotice).toContain('BOM: present');
+    expect(mixedNotice).toContain('MIXED');
+    expect(mixedNotice).toContain('auto-detected');
+    expect(mixedNotice).toContain('high confidence');
+    expect(mixedNotice).toContain('Mixed line endings');
+    expect(mixedNotice).not.toContain('Low confidence');
+    expect(mixedNotice).not.toContain('rg:');
   });
 
   it('provides cwd default and validates positive diffBasisMaxBytes', async () => {

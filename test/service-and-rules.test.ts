@@ -433,8 +433,9 @@ describe('FsEncodingService, resolver callbacks, unified cache, and proactive AS
     const contexts = readRes.results[0]!.result.additionalContexts ?? readRes.additionalContexts;
     expect(contexts).toHaveLength(1);
     const notice = (contexts[0]!.content[0] as TextBlock).text;
-    expect(notice).toContain('handled as gbk via rule');
-    expect(notice).toContain('source: override');
+    expect(notice).toContain('handled as gbk via configured rule');
+    expect(notice).toContain('BOM: none');
+    expect(notice).toContain('EOL: LF');
     expect(notice).not.toContain('was decoded from');
 
     const asciiTarget = await fsSvc.resolve(asciiPath);
