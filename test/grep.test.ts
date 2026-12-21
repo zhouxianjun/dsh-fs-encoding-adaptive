@@ -4,6 +4,8 @@ import * as path from 'node:path';
 import { Context, Service } from '@deepseek-ai/cordis';
 import { ToolCallId } from '@deepseek-ai/dsh-llm';
 import type { TextBlock } from '@deepseek-ai/dsh-llm';
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted';
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
 import { LocalSpillStore } from '@deepseek-ai/dsh-spill-local';
 import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local';
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt';
@@ -19,7 +21,7 @@ import {
 } from '@deepseek-ai/dsh-tool-fs-search';
 import type { GrepMatch } from '@deepseek-ai/dsh-tool-fs-search';
 import { ToolsService } from '@deepseek-ai/dsh-tools';
-import * as nativeExecutor from '@deepseek-ai/dsh-tool-executor-native';
+import * as nativeRegistry from '@deepseek-ai/dsh-tool-registry-native';
 import iconv from 'iconv-lite';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as encodingPlugin from '../src/index.js';
@@ -63,17 +65,18 @@ describe('Encoding-aware grep interception (tools/execute)', () => {
       }
     }
 
-    ctx.plugin(MockWorkingDirectory);
-    ctx.plugin(MockSandboxPolicy);
-    ctx.plugin(ToolsService, {});
-    const executorFork = ctx.plugin(nativeExecutor);
-    ctx.plugin(SystemPrompt, {});
-    ctx.plugin(LocalSubprocessRuntime);
+    await ctx.plugin(MockWorkingDirectory).await();
+    await ctx.plugin(MockSandboxPolicy).await();
+    await ctx.plugin(PersistedSessionDataService).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(SystemPrompt, {}).await();
+    await ctx.plugin(ToolsService, {}).await();
+    await ctx.plugin(nativeRegistry).await();
+    await ctx.plugin(LocalSubprocessRuntime).await();
     if (withSpill) {
       const spillDir = await makeTempDir('dsh-enc-spill-');
-      ctx.plugin(LocalSpillStore, { root: spillDir, cleanupPeriodDays: 0 });
+      await ctx.plugin(LocalSpillStore, { root: spillDir, cleanupPeriodDays: 0 }).await();
     }
-    await executorFork.await();
     await ctx
       .plugin(encodingPlugin, {
         sandbox: false,

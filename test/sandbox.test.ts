@@ -76,6 +76,9 @@ describe('EncodingAdaptiveSandboxedFileSystem & sandbox policy integration', () 
     await expect(fsSvc.writeText(target, 'overwrite')).rejects.toMatchObject({
       code: 'FS_SANDBOX_DENIED',
     });
+    await expect(fsSvc.writeBytes(target, Buffer.from('overwrite', 'utf8'))).rejects.toMatchObject({
+      code: 'FS_SANDBOX_DENIED',
+    });
     await expect(
       fsSvc.editText(target, { oldString: '第二行内容', newString: '改动', replaceAll: false }),
     ).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' });
@@ -130,7 +133,7 @@ describe('EncodingAdaptiveSandboxedFileSystem & sandbox policy integration', () 
       ),
     ).toBe(true);
 
-    // Outside-workspace GBK edit rejected
+    // Outside-workspace GBK edit and writeBytes rejected
     await expect(
       fsSvc.editText(outTarget, {
         oldString: '目标=禁止修改',
@@ -138,6 +141,9 @@ describe('EncodingAdaptiveSandboxedFileSystem & sandbox policy integration', () 
         replaceAll: false,
       }),
     ).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' });
+    await expect(fsSvc.writeBytes(outTarget, Buffer.from('入侵', 'utf8'))).rejects.toMatchObject({
+      code: 'FS_SANDBOX_DENIED',
+    });
 
     // Symlink inside workspace resolving outside workspace rejected
     await expect(
@@ -147,6 +153,15 @@ describe('EncodingAdaptiveSandboxedFileSystem & sandbox policy integration', () 
         replaceAll: false,
       }),
     ).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' });
+    await expect(fsSvc.writeBytes(linkTarget, Buffer.from('逃逸', 'utf8'))).rejects.toMatchObject({
+      code: 'FS_SANDBOX_DENIED',
+    });
+
+    // In-workspace writeBytes succeeds and invalidates stale GBK encodingCache
+    const utf8Replacement = Buffer.from('新的 UTF-8 文本内容\n', 'utf8');
+    await fsSvc.writeBytes(inTarget, utf8Replacement);
+    expect(await fsSvc.readText(inTarget)).toBe('新的 UTF-8 文本内容\n');
+    expect((await fs.promises.readFile(inGbk)).equals(utf8Replacement)).toBe(true);
 
     expect((await fs.promises.readFile(outGbk)).equals(outOrig)).toBe(true);
   });

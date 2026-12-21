@@ -7,6 +7,7 @@ import type {
   FsMoveOutcome,
   FsTarget,
   FsVersion,
+  FsWriteBytesOutcome,
   FsWriteIntent,
   FsWriteOutcome,
 } from '@deepseek-ai/dsh-fs';
@@ -20,7 +21,7 @@ import type { CreateTextOptions, EncodingAdaptiveConfig } from './local.js';
 /**
  * Sandbox-enforcing subclass of `EncodingAdaptiveLocalFileSystem`.
  *
- * Mirrors `@deepseek-ai/dsh-fs-sandbox` via `checkedTarget` on all five mutating
+ * Mirrors `@deepseek-ai/dsh-fs-sandbox` via `checkedTarget` on all six mutating
  * operations while inheriting UTF-8 passthrough and non-UTF-8 encoding handling
  * directly from `EncodingAdaptiveLocalFileSystem`.
  */
@@ -76,6 +77,22 @@ export class EncodingAdaptiveSandboxedFileSystem extends EncodingAdaptiveLocalFi
       sandboxPolicy,
     );
     return await super.writeText(fresh, content, expected, signal);
+  }
+
+  override async writeBytes(
+    target: FsTarget,
+    data: Uint8Array,
+    expected?: FsWriteIntent,
+    signal?: AbortSignal,
+    sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsWriteBytesOutcome> {
+    const fresh = await checkedTarget(
+      this,
+      target,
+      () => this.resolveDefaultPolicy(),
+      sandboxPolicy,
+    );
+    return await super.writeBytes(fresh, data, expected, signal);
   }
 
   override async editText(

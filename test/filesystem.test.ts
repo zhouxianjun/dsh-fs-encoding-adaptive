@@ -6,9 +6,11 @@ import { FsVersion } from '@deepseek-ai/dsh-fs';
 import type { FsInfo, FsTarget } from '@deepseek-ai/dsh-fs';
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local';
 import { parsePatch } from '@deepseek-ai/dsh-fs-patch';
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted';
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt';
 import { ToolsService } from '@deepseek-ai/dsh-tools';
-import * as nativeExecutor from '@deepseek-ai/dsh-tool-executor-native';
+import * as nativeRegistry from '@deepseek-ai/dsh-tool-registry-native';
 import { ToolCallId } from '@deepseek-ai/dsh-llm';
 import type { TextBlock } from '@deepseek-ai/dsh-llm';
 import iconv from 'iconv-lite';
@@ -60,10 +62,12 @@ describe('EncodingAdaptiveLocalFileSystem', () => {
       }
     }
 
-    ctx.plugin(MockSandboxPolicy);
-    ctx.plugin(SystemPrompt, {});
-    ctx.plugin(ToolsService, {});
-    ctx.plugin(nativeExecutor);
+    await ctx.plugin(MockSandboxPolicy).await();
+    await ctx.plugin(PersistedSessionDataService).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(SystemPrompt, {}).await();
+    await ctx.plugin(ToolsService, {}).await();
+    await ctx.plugin(nativeRegistry).await();
     await ctx.plugin(encodingPlugin, { sandbox: false, cwd: dir }).await();
 
     const fsSvc = ctx.fs;

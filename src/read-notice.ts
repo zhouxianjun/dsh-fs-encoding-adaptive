@@ -201,7 +201,7 @@ export function registerReadEncodingNotice(
   });
 
   ctx.on('tools/post-execute', async (exec, result, next) => {
-    if (exec.name !== 'read' && exec.name !== 'str_replace_editor') {
+    if ((exec.name !== 'read' && exec.name !== 'str_replace_editor') || exec.host !== undefined) {
       return await next();
     }
 
@@ -280,10 +280,8 @@ export function registerEncodingSystemPrompt(ctx: Context): void {
       name: 'tool:fs-encoding-adaptive',
       order: promptCtx.systemPrompt.getSectionOrder('TOOL_GREP') + 10,
       interpolate: false,
-      text: ({ scope, toolSet }) =>
-        ENCODING_PROMPT_TOOLS.some(
-          (name) => promptCtx.tools.get(name, scope, toolSet) !== undefined,
-        )
+      text: ({ scope }) =>
+        ENCODING_PROMPT_TOOLS.some((name) => promptCtx.tools.get(name, scope) !== undefined)
           ? ENCODING_PROMPT_SECTION_TEXT
           : '',
     });

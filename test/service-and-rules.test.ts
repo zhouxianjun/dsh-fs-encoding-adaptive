@@ -9,8 +9,10 @@ import { ToolCallId } from '@deepseek-ai/dsh-llm';
 import type { TextBlock } from '@deepseek-ai/dsh-llm';
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox';
 import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local';
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted';
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt';
-import * as nativeExecutor from '@deepseek-ai/dsh-tool-executor-native';
+import * as nativeRegistry from '@deepseek-ai/dsh-tool-registry-native';
 import {
   GREP_MAX_LINE_BYTES,
   GREP_MAX_MATCHES,
@@ -348,9 +350,11 @@ describe('FsEncodingService, resolver callbacks, unified cache, and proactive AS
     const dir = await makeTempDir();
     const ctx = new Context();
     ctxs.push(ctx);
-    ctx.plugin(ToolsService, {});
-    ctx.plugin(nativeExecutor);
-    ctx.plugin(SystemPrompt, {});
+    await ctx.plugin(PersistedSessionDataService).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(SystemPrompt, {}).await();
+    await ctx.plugin(ToolsService, {}).await();
+    await ctx.plugin(nativeRegistry).await();
     registerFakeSandboxPolicy(ctx, 'workspace-write', dir);
     await ctx
       .plugin(encodingPlugin, {
@@ -491,11 +495,13 @@ describe('FsEncodingService, resolver callbacks, unified cache, and proactive AS
 
     const resolverSpy = vi.fn<EncodingResolver>(() => 'gbk');
 
-    ctx.plugin(MockWorkingDirectory);
-    ctx.plugin(ToolsService, {});
-    ctx.plugin(nativeExecutor);
-    ctx.plugin(SystemPrompt, {});
-    ctx.plugin(LocalSubprocessRuntime);
+    await ctx.plugin(MockWorkingDirectory).await();
+    await ctx.plugin(PersistedSessionDataService).await();
+    await ctx.plugin(SessionProjectionRegistry).await();
+    await ctx.plugin(SystemPrompt, {}).await();
+    await ctx.plugin(ToolsService, {}).await();
+    await ctx.plugin(nativeRegistry).await();
+    await ctx.plugin(LocalSubprocessRuntime).await();
     registerFakeSandboxPolicy(ctx, 'workspace-write', workspace);
     await ctx
       .plugin(encodingPlugin, {

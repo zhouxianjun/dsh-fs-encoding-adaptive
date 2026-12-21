@@ -9,6 +9,7 @@ import type {
   FsMoveOutcome,
   FsTarget,
   FsVersion,
+  FsWriteBytesOutcome,
   FsWriteIntent,
   FsWriteOutcome,
 } from '@deepseek-ai/dsh-fs';
@@ -764,6 +765,19 @@ export class EncodingAdaptiveLocalFileSystem extends LocalFileSystem {
     });
   }
 
+  override async writeBytes(
+    target: FsTarget,
+    data: Uint8Array,
+    expected?: FsWriteIntent,
+    signal?: AbortSignal,
+  ): Promise<FsWriteBytesOutcome> {
+    return await this.withEncodingLock(target.targetKey, async () => {
+      const outcome = await super.writeBytes(target, data, expected, signal);
+      this.encodingCache.delete(target.targetKey);
+      return outcome;
+    });
+  }
+
   override async editText(
     target: FsTarget,
     edit: FsEditRequest,
@@ -968,7 +982,7 @@ export class EncodingAdaptiveLocalFileSystem extends LocalFileSystem {
       }
     }
 
-    await this.internals.inspectBeforeMutation?.(source);
+    await this.internals.inspectBeforeMutation?.(source.targetKey);
     if (signal?.aborted) {
       throw new FsError(`Move aborted: ${source.displayPath}`, 'FS_ABORTED');
     }

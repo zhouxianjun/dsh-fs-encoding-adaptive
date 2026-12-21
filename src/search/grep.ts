@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import type { Context } from '@deepseek-ai/cordis';
+import { Context } from '@deepseek-ai/cordis';
 import type { JsonValue } from '@deepseek-ai/dsh-util-values';
 import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools';
 import { FsError } from '@deepseek-ai/dsh-fs';
@@ -14,7 +14,7 @@ import {
   runRipgrep,
   toWorkdirRelative,
 } from '@deepseek-ai/dsh-tool-fs-search';
-import type { GrepInput, GrepMatch } from '@deepseek-ai/dsh-tool-fs-search';
+import type { GrepInput, GrepMatch, RipgrepRun } from '@deepseek-ai/dsh-tool-fs-search';
 import type { NonUtf8Encoding } from '../encoding/index.js';
 import { RG_ENCODING_LABELS } from '../encoding/index.js';
 import type { SearchFileInspection } from './inspect.js';
@@ -27,6 +27,25 @@ interface CandidateFile {
 
 const MAX_FILES_PER_RG_BATCH = 100;
 const MAX_ARGS_BYTES_PER_RG_BATCH = 16384;
+
+function classifyRipgrepRun(
+  run: RipgrepRun,
+  found: number,
+): { readonly error: SearchError | undefined; readonly incomplete: string | undefined } {
+  if (run.exitCode === 0 || run.exitCode === 1) {
+    return { error: undefined, incomplete: undefined };
+  }
+  const error = /regex parse error|error parsing glob/i.test(run.stderr)
+    ? new SearchError(`grep pattern rejected by ripgrep: ${run.stderr}`, 'SEARCH_INVALID_PATTERN')
+    : new SearchError(
+        `grep search failed (exit ${run.exitCode})${run.stderr.length > 0 ? `: ${run.stderr}` : ''}`,
+        'SEARCH_FAILED',
+      );
+  if (run.exitCode !== 2 || found === 0 || error.code === 'SEARCH_INVALID_PATTERN') {
+    return { error, incomplete: undefined };
+  }
+  return { error: undefined, incomplete: run.stderr };
+}
 
 function buildPrefilterArgv(input: GrepInput): string[] {
   const base = buildGrepCommand({
@@ -134,9 +153,9 @@ export function registerGrepHook(
   ) => Promise<SearchFileInspection>,
 ): void {
   ctx.inject(['subprocess', 'tools'], (hookCtx) => {
-    const rgCtx = hookCtx.root;
+    const rgCtx = hookCtx[Context.root];
     hookCtx.on('tools/execute', async (exec, next): Promise<ToolExecutionResult> => {
-      if (exec.name !== 'grep') {
+      if (exec.name !== 'grep' || exec.host !== undefined) {
         return await next();
       }
 
@@ -163,8 +182,24 @@ export function registerGrepHook(
         SEARCH_STDERR_MAX_BYTES,
       );
 
-      if (prefilterRun.noMatches || !prefilterRun.stdout) {
+      if (prefilterRun.exitCode === 1 || !prefilterRun.stdout) {
+        if (
+          prefilterRun.exitCode !== 0 &&
+          prefilterRun.exitCode !== 1 &&
+          prefilterRun.exitCode !== 2
+        ) {
+          const outcome = classifyRipgrepRun(prefilterRun, 0);
+          if (outcome.error !== undefined) {
+            throw outcome.error;
+          }
+        }
         return result;
+      }
+      if (prefilterRun.exitCode !== 0 && prefilterRun.exitCode !== 2) {
+        const outcome = classifyRipgrepRun(prefilterRun, 0);
+        if (outcome.error !== undefined) {
+          throw outcome.error;
+        }
       }
 
       const rawPaths = [
@@ -219,6 +254,7 @@ export function registerGrepHook(
       }
 
       const nonUtf8MatchesByPath = new Map<string, GrepMatch[]>();
+      let partialIncomplete: string | undefined;
       for (const [enc, files] of filesByEncoding) {
         for (const batch of batchCandidateFiles(files)) {
           if (exec.signal.aborted) {
@@ -237,11 +273,22 @@ export function registerGrepHook(
             SEARCH_GRACE_MS,
             SEARCH_STDERR_MAX_BYTES,
           );
-          if (encRun.noMatches || !encRun.stdout) {
+          if (encRun.exitCode === 1) {
             continue;
           }
 
-          const parsed = parseGrepMatches(encRun.stdout);
+          const parsed = encRun.stdout ? parseGrepMatches(encRun.stdout) : [];
+          const outcome = classifyRipgrepRun(encRun, parsed.length);
+          if (outcome.error !== undefined) {
+            throw outcome.error;
+          }
+          if (outcome.incomplete !== undefined && partialIncomplete === undefined) {
+            partialIncomplete = outcome.incomplete;
+          }
+          if (parsed.length === 0) {
+            continue;
+          }
+
           for (const m of parsed) {
             const normalizedPath = toWorkdirRelative(m.path, encRun.workdir);
             const match: GrepMatch = {
@@ -259,12 +306,14 @@ export function registerGrepHook(
         }
       }
 
-      const origMatches = ((result.value as { matches?: GrepMatch[] } | undefined)?.matches ??
-        []) as readonly GrepMatch[];
+      const origValue = result.value as { matches?: GrepMatch[]; incomplete?: string } | undefined;
+      const origMatches = (origValue?.matches ?? []) as readonly GrepMatch[];
       const mergedMatches = mergeGrepMatches(origMatches, nonUtf8RelPaths, nonUtf8MatchesByPath);
+      const incomplete = origValue?.incomplete ?? partialIncomplete;
 
       if (
         mergedMatches.length === origMatches.length &&
+        incomplete === origValue?.incomplete &&
         mergedMatches.every((m, idx) => {
           const o = origMatches[idx]!;
           return m.path === o.path && m.lineNumber === o.lineNumber && m.line === o.line;
@@ -281,7 +330,10 @@ export function registerGrepHook(
 
       return {
         isError: false,
-        value: { matches: jsonMatches },
+        value: {
+          matches: jsonMatches,
+          ...(incomplete !== undefined ? { incomplete } : {}),
+        },
         content: [],
         ...(result.additionalContexts ? { additionalContexts: result.additionalContexts } : {}),
         ...(result.concludesTurn ? { concludesTurn: true } : {}),
