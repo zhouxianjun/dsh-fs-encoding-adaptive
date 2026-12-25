@@ -1,7 +1,7 @@
 /**
  * Atomic raw-byte publication and stat-paired byte reads modeled after
- * `@deepseek-ai/dsh-util-file-operations@0.3.0-rc.4` (`src/index.ts`, used by
- * `@deepseek-ai/dsh-fs-local@0.3.0-rc.4`).
+ * `@deepseek-ai/dsh-util-file-operations@0.3.0-rc.5` (`src/index.ts`, used by
+ * `@deepseek-ai/dsh-fs-local@0.3.0-rc.5`).
  *
  * Unlike `fsio.ts`, version tokens (`FsVersion`) are never synthesized locally:
  * every `statFn` callback delegates to `FileSystem.stat(target)`, ensuring 100%
