@@ -47,7 +47,7 @@ Inspect diffs in `$DSH_REPO` for every copied or mirrored area:
 | Local File | Upstream Source (`$DSH_REPO`) | Why Copied / Mirrored |
 | --- | --- | --- |
 | `src/upstream/win32.ts` | `packages/fs/fs-local/src/win32.ts` | Not exported by `@deepseek-ai/dsh-fs-local` |
-| `src/upstream/atomic-write.ts` | `packages/fs/fs-local/src/fsio.ts` | Raw `Buffer` write + `statFn` -> `LocalFileSystem.stat` + `.dsh-enc-tmp-*` cleanup; `fsio.ts` is unexported |
+| `src/upstream/atomic-write.ts` | `packages/util/file-operations/src/index.ts` | Raw `Buffer` write + `statFn` -> `LocalFileSystem.stat` + `.dsh-enc-tmp-*` cleanup; `dsh-util-file-operations` is internal to `fs-local` |
 | `src/upstream/sandbox-fence.ts` | `packages/fs/fs-sandbox/src/containment.ts` + `src/index.ts` (`checkedTarget`) | `@deepseek-ai/dsh-fs-sandbox` only exports `SandboxedFileSystem` subclass, not standalone helpers |
 | `src/fs/sandbox.ts` | `packages/fs/fs-sandbox/src/index.ts` | Single inheritance requires extending `EncodingAdaptiveLocalFileSystem` |
 | `src/fs/locks.ts` | `packages/fs/fs-local/src/index.ts` (`withLock` / `withLocks`) | Parent `locks` map is `private`; outer reentrant lock avoids deadlock |
@@ -67,8 +67,9 @@ Focus especially on:
 ## Step 4: Synchronize Dependencies & Code
 
 1. If upgrading workspace dependencies to match the updated host release:
-   - Update `@deepseek-ai/*` ranges in `package.json` (`devDependencies` and, when required by new host APIs/contracts, `peerDependencies`).
-   - Run `pnpm install` and `pnpm update "@deepseek-ai/*"` as needed, then run `pnpm peers check`.
+   - Keep `peerDependencies` minimum version floors unchanged whenever the updated host release remains API- and contract-compatible (for example, `0.3.0-rc.4` -> `0.3.0-rc.5` with no required new exports or breaking changes). Only raise a `peerDependencies` minimum version when the plugin actually depends on a new runtime export, changed signature, or breaking host contract absent from the current floor.
+   - Update `devDependencies` (and lockfile via `pnpm update "@deepseek-ai/*"`) so local builds, typechecks, and tests run against the latest host release.
+   - Run `pnpm install` / `pnpm update "@deepseek-ai/*"` as needed, then run `pnpm peers check` (if available).
 2. Apply relevant upstream fixes to `src/upstream/` and `src/fs/` while keeping intentional encoding-adaptive deviations intact.
 3. Update the upstream package/version or commit provenance comments in `src/upstream/*.ts` headers.
 4. Add or adjust tests only for concrete regression risks or changed boundary contracts.

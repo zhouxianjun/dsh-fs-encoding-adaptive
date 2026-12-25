@@ -9,6 +9,7 @@ const repoRoot = path.resolve(__dirname, '../../../..');
 
 const UPSTREAM_CHECK_PATHS = [
   'packages/fs',
+  'packages/util/file-operations',
   'packages/sandbox',
   'packages/llm/llm',
   'packages/bundle/base/cordis.patch.yml',
