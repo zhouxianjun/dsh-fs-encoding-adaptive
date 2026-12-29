@@ -338,19 +338,390 @@ describe('EncodingAdaptiveLocalFileSystem', () => {
     ).toBe(true);
   });
 
-  it('inherits official streamText directly while readText decodes >64KB ASCII+GBK', async () => {
+  async function writeText(dir: string, name: string, bytes: Buffer): Promise<string> {
+    const filePath = path.join(dir, name);
+    await fs.promises.writeFile(filePath, bytes);
+    return filePath;
+  }
+
+  async function streamFile(
+    fsLike: {
+      resolve(target: string): Promise<FsTarget>;
+      streamText(target: FsTarget): Promise<AsyncIterable<string>>;
+    },
+    filePath: string,
+  ) {
+    return collectStream(await fsLike.streamText(await fsLike.resolve(filePath)));
+  }
+
+  it('streams GBK and GB18030 across read-chunk and character boundaries', async () => {
     const dir = await makeTempDir();
-    const { adaptive } = makeAdaptive(dir);
+    const body = '中文正文：分块边界。';
+    for (const prefixLength of [1, 65533, 65535, 65537, 131070, 131071]) {
+      const content = 'A'.repeat(prefixLength) + body;
+      const filePath = await writeText(
+        dir,
+        `boundary-${prefixLength}.txt`,
+        Buffer.concat([Buffer.from('A'.repeat(prefixLength)), iconv.encode(body, 'gbk')]),
+      );
+      expect(await streamFile(makeAdaptive(dir).adaptive, filePath)).toBe(content);
+      expect(await streamFile(makeAdaptive(dir, { '*.txt': 'gbk' }).adaptive, filePath)).toBe(
+        content,
+      );
+    }
 
-    expect(adaptive.streamText).toBe(LocalFileSystem.prototype.streamText);
+    const longBody = 'A' + '中文'.repeat(100000);
+    const longPath = await writeText(dir, 'long.gbk.txt', iconv.encode(longBody, 'gbk'));
+    expect(await streamFile(makeAdaptive(dir).adaptive, longPath)).toBe(longBody);
+    expect(await streamFile(makeAdaptive(dir, { '*.txt': 'gbk' }).adaptive, longPath)).toBe(
+      longBody,
+    );
 
-    const asciiPrefix = 'ASCII-HEADER-LINE\r\n'.repeat(4000); // > 72 KB
-    const gbkBody = '中文正文：在超过64KB纯ASCII头部之后出现的GBK字符。\r\n结束行。\r\n';
-    const filePath = path.join(dir, 'large-gbk.txt');
-    await fs.promises.writeFile(filePath, iconv.encode(asciiPrefix + gbkBody, 'gbk'));
+    // 131069 bytes put the first three bytes of the four-byte character at the
+    // end of the second block; the fourth byte and trailing ASCII start the
+    // third block. This is the iconv-lite GB18030 3+1 shape.
+    const split = '中'.repeat(65534) + 'A𠀀abc';
+    const splitPath = await writeText(
+      dir,
+      'gb18030-cross-block.txt',
+      Buffer.concat([
+        iconv.encode('中'.repeat(65534), 'gbk'),
+        Buffer.from('A'),
+        iconv.encode('𠀀', 'gb18030'),
+        Buffer.from('abc'),
+      ]),
+    );
+    for (const overrides of [undefined, { '*.txt': 'gb18030' }]) {
+      const adaptive = makeAdaptive(dir, overrides).adaptive;
+      expect(await streamFile(adaptive, splitPath)).toBe(split);
+      expect(await adaptive.readText(await adaptive.resolve(splitPath))).toBe(split);
+    }
 
-    const adpTarget = await adaptive.resolve(filePath);
-    expect(await adaptive.readText(adpTarget)).toBe(asciiPrefix + gbkBody);
+    const strictPath = await writeText(
+      dir,
+      'strict.gbk.txt',
+      Buffer.concat([iconv.encode('中文前缀'.repeat(10000), 'gbk'), iconv.encode('𠀀', 'gb18030')]),
+    );
+    const strict = makeAdaptive(dir, { '*.gbk.txt': 'gbk' }).adaptive;
+    await expect(streamFile(strict, strictPath)).rejects.toMatchObject({ code: 'FS_NOT_TEXT' });
+    await expect(strict.readText(await strict.resolve(strictPath))).rejects.toMatchObject({
+      code: 'FS_NOT_TEXT',
+    });
+  });
+
+  it('keeps GBK bytes in the whole-file iconv tables, including 0x80 and split characters', async () => {
+    const dir = await makeTempDir();
+    const euroPath = await writeText(
+      dir,
+      'euro.gbk.txt',
+      Buffer.concat([
+        iconv.encode('中文', 'gbk'),
+        Buffer.from([0x80]),
+        iconv.encode('正文\n', 'gbk'),
+      ]),
+    );
+    const adaptive = makeAdaptive(dir).adaptive;
+    expect(await streamFile(adaptive, euroPath)).toBe('中文€正文\n');
+    expect(await adaptive.readText(await adaptive.resolve(euroPath))).toBe('中文€正文\n');
+
+    for (const [name, content] of [
+      ['split-sample.txt', '中'.repeat(32767) + 'A' + '文'.repeat(40000)],
+      ['split-block.txt', 'A'.repeat(65535) + '中文'.repeat(10000)],
+    ] as const) {
+      const filePath = await writeText(dir, name, iconv.encode(content, 'gbk'));
+      expect(await streamFile(makeAdaptive(dir).adaptive, filePath)).toBe(content);
+      expect(await streamFile(makeAdaptive(dir, { '*.txt': 'gbk' }).adaptive, filePath)).toBe(
+        content,
+      );
+    }
+  });
+
+  it('reads the GBK preview samples through auto, rule, and same-version cache', async () => {
+    const dir = await makeTempDir();
+    const cases = [
+      ['Demo.java', '// 目录\n' + '// data goes here\n'.repeat(4000) + '// 中文正文内容测试\n'],
+      ['preview.xml', '<row>漏</row>\n' + 'A'.repeat(65522) + '\n<row>中文内容</row>\n'],
+    ] as const;
+    for (const [name, content] of cases) {
+      const filePath = await writeText(dir, name, iconv.encode(content, 'gbk'));
+      for (const overrides of [undefined, { '*.java': 'gbk', '*.xml': 'gbk' }]) {
+        const auto = makeAdaptive(dir, overrides);
+        const target = await auto.adaptive.resolve(filePath);
+        expect(await collectStream(await auto.adaptive.streamText(target))).toBe(content);
+        expect(await auto.adaptive.readText(target)).toBe(content);
+        // A cached preference from readText must not change the stream result.
+        expect(await collectStream(await auto.adaptive.streamText(target))).toBe(content);
+      }
+
+      const firstPage = makeAdaptive(dir).adaptive;
+      const target = await firstPage.resolve(filePath);
+      const iterator = (await firstPage.streamText(target))[Symbol.asyncIterator]();
+      const first = await iterator.next();
+      expect(first.done).toBe(false);
+      expect(String(first.value)).toContain(content.split('\n')[0]!);
+      await iterator.return?.();
+      expect(firstPage.encodingCache.getLatest(target.targetKey)).toBeUndefined();
+    }
+  });
+
+  it('keeps the same content native as UTF-8 and UTF-8 BOM', async () => {
+    const dir = await makeTempDir();
+    const contents = [
+      '// 目录\n' + '// data goes here\n'.repeat(4000) + '// 中文正文内容测试\n',
+      '<row>漏</row>\n' + 'A'.repeat(65522) + '\n<row>中文内容</row>\n',
+    ];
+    for (const [index, content] of contents.entries()) {
+      for (const [suffix, bytes] of [
+        ['utf8', Buffer.from(content, 'utf8')],
+        ['bom', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(content, 'utf8')])],
+      ] as const) {
+        const filePath = await writeText(dir, `native-${index}-${suffix}.txt`, bytes);
+        for (const overrides of [undefined, { '*.txt': 'gbk' }]) {
+          const { adaptive } = makeAdaptive(dir, overrides);
+          const target = await adaptive.resolve(filePath);
+          expect(await collectStream(await adaptive.streamText(target))).toBe(content);
+          expect(await adaptive.readText(target)).toBe(content);
+        }
+      }
+    }
+  });
+
+  it('keeps native NUL semantics and refuses a NUL or invalid legacy tail', async () => {
+    const dir = await makeTempDir();
+    const cases = [
+      Buffer.concat([
+        Buffer.from('A'.repeat(9000)),
+        Buffer.from([0]),
+        Buffer.from('B'.repeat(100000)),
+      ]),
+      Buffer.from('A'.repeat(65536) + '\u0000' + '中文', 'utf8'),
+    ];
+    const officialCtx = new Context();
+    ctxs.push(officialCtx);
+    const official = new LocalFileSystem(officialCtx, {
+      cwd: dir,
+      diffBasisMaxBytes: 10 * 1024 * 1024,
+    });
+    for (const [index, bytes] of cases.entries()) {
+      const officialPath = await writeText(dir, `nul-official-${index}.txt`, bytes);
+      const adaptivePath = await writeText(dir, `nul-adaptive-${index}.txt`, bytes);
+      expect(await streamFile(makeAdaptive(dir).adaptive, adaptivePath)).toBe(
+        await streamFile(official, officialPath),
+      );
+    }
+
+    const adaptive = makeAdaptive(dir).adaptive;
+    const bomNulPath = await writeText(
+      dir,
+      'bom-nul.txt',
+      Buffer.from([0xef, 0xbb, 0xbf, 0x41, 0x00, 0x42]),
+    );
+    for (const overrides of [undefined, { '*.txt': 'utf16le' }]) {
+      await expect(
+        streamFile(makeAdaptive(dir, overrides).adaptive, bomNulPath),
+      ).rejects.toMatchObject({ code: 'FS_NOT_TEXT' });
+    }
+    for (const [name, bytes] of [
+      [
+        'legacy-nul.gbk.txt',
+        Buffer.concat([
+          iconv.encode('中文开头\n', 'gbk'),
+          Buffer.from([0]),
+          iconv.encode('尾部\n', 'gbk'),
+        ]),
+      ],
+      [
+        'legacy-broken.gbk.txt',
+        Buffer.concat([iconv.encode('中文正文'.repeat(20000), 'gbk'), Buffer.from([0x81, 0x20])]),
+      ],
+      [
+        'nul-prefix.txt',
+        Buffer.concat([
+          Buffer.from('A'.repeat(9000)),
+          Buffer.from([0]),
+          Buffer.from('B'.repeat(65536 - 9001)),
+          iconv.encode('中文行\n'.repeat(1000), 'gbk'),
+        ]),
+      ],
+    ] as const) {
+      const filePath = await writeText(dir, name, bytes);
+      await expect(streamFile(adaptive, filePath)).rejects.toMatchObject({ code: 'FS_NOT_TEXT' });
+    }
+  });
+
+  it('streams UTF-16 and honor explicit UTF-16 choices', async () => {
+    const dir = await makeTempDir();
+    const content = '第一行中文\r\n第二行中文\r\n';
+    const bomBytes = Buffer.concat([Buffer.from([0xff, 0xfe]), iconv.encode(content, 'utf16-le')]);
+    const bomPath = await writeText(dir, 'utf16-bom.txt', bomBytes);
+    expect(await streamFile(makeAdaptive(dir).adaptive, bomPath)).toBe(content);
+    expect(await streamFile(makeAdaptive(dir, { '*.txt': 'utf16le' }).adaptive, bomPath)).toBe(
+      content,
+    );
+
+    const bomless = 'ASCII text line\n'.repeat(1000) + '中文';
+    const bomlessPath = await writeText(
+      dir,
+      'utf16-bomless.txt',
+      iconv.encode(bomless, 'utf16-le'),
+    );
+    expect(await streamFile(makeAdaptive(dir).adaptive, bomlessPath)).toBe(bomless);
+
+    for (const [iconvName, encoding] of [
+      ['utf16-le', 'utf16le'],
+      ['utf16-be', 'utf16be'],
+    ] as const) {
+      const text = 'Hello world\r\n';
+      const filePath = await writeText(dir, `utf16-${encoding}.txt`, iconv.encode(text, iconvName));
+      const adaptive = makeAdaptive(dir).adaptive;
+      expect(await streamFile(adaptive, filePath)).toBe(text);
+      expect(await adaptive.readText(await adaptive.resolve(filePath))).toBe(text);
+    }
+
+    const explicit = makeAdaptive(dir, { '*.txt': 'utf16le' }).adaptive;
+    const asciiPath = await writeText(dir, 'ascii-utf16.txt', Buffer.from('ABCD', 'ascii'));
+    const asciiTarget = await explicit.resolve(asciiPath);
+    expect(await collectStream(await explicit.streamText(asciiTarget))).toBe('䉁䑃');
+    expect(await explicit.readText(asciiTarget)).toBe('䉁䑃');
+
+    const bomRejectPath = await writeText(
+      dir,
+      'bom-reject.txt',
+      Buffer.from([0xef, 0xbb, 0xbf, 0x81, 0x20, 0x81]),
+    );
+    await expect(streamFile(explicit, bomRejectPath)).rejects.toMatchObject({
+      code: 'FS_NOT_TEXT',
+    });
+    await expect(explicit.readText(await explicit.resolve(bomRejectPath))).rejects.toMatchObject({
+      code: 'FS_NOT_TEXT',
+    });
+  });
+
+  it('keeps native non-text, non-file, empty, and explicit UTF-8 errors', async () => {
+    const dir = await makeTempDir();
+    const adaptive = makeAdaptive(dir).adaptive;
+
+    const binaryPath = await writeText(
+      dir,
+      'binary.bin',
+      Buffer.from([0x00, 0x01, 0x00, 0x02, 0x80, 0xff]),
+    );
+    await expect(streamFile(adaptive, binaryPath)).rejects.toMatchObject({ code: 'FS_NOT_TEXT' });
+    await expect(streamFile(adaptive, dir)).rejects.toMatchObject({
+      code: 'FS_NOT_REGULAR_FILE',
+    });
+    expect(await streamFile(adaptive, await writeText(dir, 'empty.txt', Buffer.alloc(0)))).toBe('');
+
+    const forcedPath = await writeText(dir, 'forced-utf8.txt', iconv.encode('中文内容\n', 'gbk'));
+    const ctx = new Context();
+    ctxs.push(ctx);
+    const forced = new EncodingAdaptiveLocalFileSystem(ctx, {
+      cwd: dir,
+      resolveEncoding: () => 'utf8',
+    });
+    await expect(streamFile(forced, forcedPath)).rejects.toMatchObject({ code: 'FS_NOT_TEXT' });
+  });
+
+  it('reuses a fresh versioned encoding cache and refreshes it after a change', async () => {
+    const dir = await makeTempDir();
+    const ctx = new Context();
+    ctxs.push(ctx);
+    let calls = 0;
+    const adaptive = new EncodingAdaptiveLocalFileSystem(ctx, {
+      cwd: dir,
+      resolveEncoding: () => {
+        calls += 1;
+        return 'gbk';
+      },
+    });
+
+    const first = '第一版中文内容\n';
+    const filePath = await writeText(dir, 'cached.gbk.txt', iconv.encode(first, 'gbk'));
+    const target = await adaptive.resolve(filePath);
+    expect(await adaptive.readText(target)).toBe(first);
+    expect(calls).toBe(1);
+    expect(await collectStream(await adaptive.streamText(target))).toBe(first);
+    expect(calls).toBe(1);
+
+    const second = '第二版中文内容\n';
+    await fs.promises.writeFile(filePath, iconv.encode(second, 'gbk'));
+    expect(await collectStream(await adaptive.streamText(target))).toBe(second);
+    expect(calls).toBe(2);
+  });
+
+  it('serves a first page while a far invalid tail only fails full consumption', async () => {
+    const dir = await makeTempDir();
+    const adaptive = makeAdaptive(dir).adaptive;
+    const validPrefix = '中文'.repeat(70000); // 280 KiB of valid UTF-8
+    const filePath = await writeText(
+      dir,
+      'far-invalid.txt',
+      Buffer.concat([Buffer.from(validPrefix, 'utf8'), iconv.encode('后续GBK中文\n', 'gbk')]),
+    );
+    const target = await adaptive.resolve(filePath);
+
+    let first = '';
+    for await (const chunk of await adaptive.streamText(target)) {
+      first += chunk;
+      break;
+    }
+    expect(first).toContain('中文');
+    expect(adaptive.encodingCache.getLatest(target.targetKey)).toBeUndefined();
+    expect((await adaptive.stat(target))?.type).toBe('file');
+
+    await expect(collectStream(await adaptive.streamText(target))).rejects.toMatchObject({
+      code: 'FS_NOT_TEXT',
+    });
+  });
+
+  it('aborts native, pending-lookahead, fallback, and explicit UTF-16 streams', async () => {
+    const dir = await makeTempDir();
+    const cases: Array<[string, EncodingAdaptiveLocalFileSystem, Buffer]> = [
+      [
+        'abort-native.txt',
+        makeAdaptive(dir).adaptive,
+        Buffer.from('ascii line\r\n'.repeat(400_000)),
+      ],
+      [
+        // First block is non-ASCII and held for the one-block look-ahead.
+        'abort-pending.txt',
+        makeAdaptive(dir).adaptive,
+        Buffer.from('中'.repeat(21845) + 'A'.repeat(200000), 'utf8'),
+      ],
+      [
+        // The first block is invalid UTF-8, so the first chunk comes from the
+        // GBK fallback rather than the native ASCII prefix.
+        'abort-fallback.txt',
+        makeAdaptive(dir).adaptive,
+        iconv.encode('中'.repeat(100000), 'gbk'),
+      ],
+      [
+        'abort-utf16.txt',
+        makeAdaptive(dir, { '*.txt': 'utf16le' }).adaptive,
+        iconv.encode('中文内容'.repeat(100000), 'utf16-le'),
+      ],
+    ];
+    for (const [name, adaptive, bytes] of cases) {
+      const filePath = await writeText(dir, name, bytes);
+      const target = await adaptive.resolve(filePath);
+
+      const preAborted = new AbortController();
+      preAborted.abort();
+      await expect(
+        collectStream(await adaptive.streamText(target, preAborted.signal)),
+      ).rejects.toMatchObject({ code: 'FS_ABORTED' });
+
+      const mid = new AbortController();
+      const iterator = (await adaptive.streamText(target, mid.signal))[Symbol.asyncIterator]();
+      const first = await iterator.next();
+      expect(first.done).toBe(false);
+      if (name !== 'abort-utf16.txt') {
+        expect(String(first.value)).toContain(name === 'abort-native.txt' ? 'ascii' : '中');
+      }
+      mid.abort();
+      await expect(iterator.next()).rejects.toMatchObject({ code: 'FS_ABORTED' });
+      expect((await adaptive.stat(target))?.type).toBe('file');
+    }
   });
 
   it('supports writeText, patchText, deleteFile, and moveFile across GBK, Shift-JIS, and UTF-16LE BOM', async () => {

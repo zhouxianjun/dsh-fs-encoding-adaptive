@@ -12,11 +12,11 @@
 - 通过配置、解析回调或 `createText` 选定的编码属于明确的用户选择（包括针对已有纯 ASCII 文件的规则）。在下列边界内严格尊重该选择，同时保留官方沙箱、版本校验、原子写入及错误处理保护。
 - 已有的非 ASCII 合法 UTF-8 文件与 UTF-8 BOM 文件将继续受保护，不受宽泛编码规则影响，始终走原生 UTF-8 路径。
 
-- **默认 UTF-8 与 UTF-8 BOM 保护**：未配置显式规则时，官方 `LocalFileSystem` 可合法处理的文件（UTF-8、UTF-8 BOM `EF BB BF`、ASCII、新建文件）直接透传至 `super.*` 公开方法。即使配置了编码规则（`resolveEncoding` 回调或 `config.encodings`），包含**非 ASCII 合法 UTF-8 字符或 UTF-8 BOM** 的已有常规文件仍受保护并走原生 UTF-8 路径。流式读取（`streamText`）不做增强，直接继承官方 UTF-8 实现。
+- **默认 UTF-8 与 UTF-8 BOM 保护**：未配置显式规则时，官方 `LocalFileSystem` 可合法处理的文件（UTF-8、UTF-8 BOM `EF BB BF`、ASCII、新建文件）直接透传至 `super.*` 公开方法。即使配置了编码规则（`resolveEncoding` 回调或 `config.encodings`），包含**非 ASCII 合法 UTF-8 字符或 UTF-8 BOM** 的已有常规文件仍受保护并走原生 UTF-8 路径。流式读取（`streamText`）先完整走官方流式实现；仅当它在只输出过 ASCII 文本后报告 `FS_NOT_TEXT` 时，才执行带版本校验的非 UTF-8 回退（见[流式预览](#流式预览-streamtext)）。
 - **优先级（`callback > config.encodings > auto-detection`）与统一版本化缓存**：
   - `resolveEncoding` 回调（同步或异步）优先级高于 `config.encodings` glob 规则，后者优先级高于 BOM/`chardet` 自动检测。
   - 普通回调异常或不支持的返回值会记录警告并回退至 `config.encodings` -> 自动检测；取消信号（`AbortSignal` / `FS_ABORTED`）会继续向上抛出 `FS_ABORTED`。一旦选定编码，解码、无损往返或严格编码失败时不会静默切换为其他编码。当未选定编码且旧内容无法检测为受支持的文本时，普通整文件覆盖写入保留原生 UTF-8 覆盖行为。
-  - 已解析的编码（包括显式 `'utf8'` 结果）会按 `targetKey` + `FsVersion` 缓存在各文件系统操作（`createText`、`readText`、`writeText`、`editText`、`patchText`）之间，并在 `deleteFile`、`moveFile`、文件版本变化或规则/回调更新时失效。`grep` 独立运行纯 BOM/`chardet` 自动检测，不使用 `encodingCache`、`config.encodings` 与 `resolveEncoding`。
+  - 已解析的编码（包括显式 `'utf8'` 结果）会按 `targetKey` + `FsVersion` 缓存在各文件系统操作（`createText`、`readText`、`writeText`、`editText`、`patchText`）之间，并在 `deleteFile`、`moveFile`、文件版本变化或规则/回调更新时失效。`streamText` 从一开始就只读取 `encodingCache`，且从不填充缓存：仅用于展示或未完整消费的预览不得授权后续写操作。`grep` 独立运行纯 BOM/`chardet` 自动检测，不使用 `encodingCache`、`config.encodings` 与 `resolveEncoding`。
   - 已配置的规则会主动生效于**新建文件**与**可接管的已有文件**（无 UTF-8 BOM 的纯 ASCII 文件，或直接按配置编码解释的非 UTF-8 字节——不会隐式执行 ASCII 到 UTF-16 的转换）。
   - 普通 `moveFile` 保留源文件字节与编码，不会按目标路径规则自动转码。
 - **显式文件创建（`ctx.fsEncoding.createText`）**：使用显式 `'utf8' | NonUtf8Encoding` 创建新文件（`createIfAbsent` 语义：若常规文件已存在则抛出 `FS_NOT_OBSERVED`），不自动添加 BOM，并在 UTF-8 与非 UTF-8 路径上均强制执行 `sandboxPolicy`（`checkedTarget`）约束。
@@ -37,6 +37,16 @@
 已有合法的非 ASCII UTF-8 和 UTF-8 BOM 文件仍走原生路径；其余情况沿用既有的解析回调、配置和 BOM 优先级。对于其他字节序列，自动检测结合 `chardet` 候选、有界的非 ASCII 采样，以及语言层面有关词和字符连贯性的证据；候选编码必须能完成字节往返，普通自动候选的写入置信度还要求它严格胜过任何不同的候选解读，平局仍可尝试读取。读取时的猜测与可修改置信度相互独立，低置信度的内容需要指定编码后才能修改。孤立的短 CJK 词和重复出现的重音词保持低置信；当统计一致且没有其他自然的片段读法竞争时，单个重音拉丁词可以授权写入。过短或信息不足的样本可能被误判。检索使用自己的采样方式，独立于配置。
 
 完整的自动识别流程、打分公式、置信度门禁与维护边界见 [编码自动识别算法说明](./docs/encoding-detection.zh.md)。
+
+## 流式预览（`streamText`）
+
+`read` 工具会对达到流式阈值的大文件使用流式读取，`workspaceFiles.read` 则从 `streamText` 中切分行页。官方 UTF-8 流仍是正常路径，其 UTF-8 BOM、NUL 采样、EOF、取消与错误行为保持不变。
+
+- 先运行官方流（显式解析为 `utf8` 时直接委托）。首个含非 ASCII 文本的块会暂存，直到再成功读到一个块才输出，避免“首块恰好是合法 UTF-8”的内容在 `FS_NOT_TEXT` 出现前被输出。仅输出过 ASCII 后报告 `FS_NOT_TEXT` 时，才会重新校验版本（变化报告 `FS_STALE_VERSION`）并从最后已输出字节偏移重新打开，按解析出的编码解码。
+- 显式 UTF-16 规则会先探测：纯 ASCII 或非法 UTF-8 按 UTF-16 解码（与 `readText` 一致），受保护的 UTF-8 保留原生路径；UTF-8 BOM 始终保留原生路径。
+- 流式读取在常规自动识别下只消费有界前看，不读取整个文件；但短文件、超长单行或显式 UTF-16 规则仍可能读得更远（甚至到 EOF）。前缀在该窗口内始终是合法 UTF-8 时保留原生行为：后续若出现非法字节，全文消费仍可能返回 `FS_NOT_TEXT`，且编码规则无法撤回已经输出的 UTF-8 文本。任意长的“双重合法”前缀在不读到 EOF 的情况下无法消歧。
+- `streamText` 只读取 `encodingCache`，从不填充它；后续修改会重新检测文件。显式 `gbk` 严格；自动检测出的 `gbk` 接受后续的 GB18030 四字节字符。
+- 非 UTF-8 解码遇到 NUL 或非法序列返回 `FS_NOT_TEXT`；非常规文件保持官方错误；取消传播 `FS_ABORTED`。
 
 ## 支持的 16 种非 UTF-8 编码
 

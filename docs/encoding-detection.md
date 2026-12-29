@@ -47,6 +47,19 @@ Key boundaries:
 3. **BOM-less UTF-16 runs before binary rejection**: Because UTF-16 legitimately contains `0x00`, the detector checks both a top-ranked `chardet` UTF-16 match and `detectBomlessAsciiUtf16` (even length ≥ 4, at least 75% odd/even zero-byte pairs in the leading 64 KiB, and full-buffer round-trip) before rejecting on NUL bytes.
 4. **Binary rejection**: After UTF-16 checks, any `0x00` byte or more than `2%` non-whitespace C0 control bytes (excluding `TAB`/`LF`/`FF`/`CR`/`ESC`) plus `0x7F` rejects the buffer as binary.
 
+### Streaming Preview Sampling
+
+`streamText` keeps the official UTF-8 stream as the normal path. ASCII chunks are emitted as they arrive, but the first chunk containing non-ASCII text is held back until the stream produces one further chunk. A first block that is coincidentally valid UTF-8 (common for GBK XML/Java) therefore cannot be shown before the next block reports `FS_NOT_TEXT`.
+
+The detection pipeline below runs only after `FS_NOT_TEXT` with ASCII-only committed output:
+
+- The fallback reopens at the last emitted byte offset (ASCII text maps 1:1 to bytes) after rechecking the file version. It reads a **64 KiB** window, starts detection at most **256 bytes** before the first non-ASCII byte so short XML/Java snippets retain language evidence, and keeps reading while the detected region is shorter than **8 KiB**. When the native stream had held a non-ASCII block, its failure point may still sit inside a valid UTF-8 prefix, so one more block is read before deciding; otherwise one block plus context is enough. The sample is bounded, but short files, very long lines, or an explicit UTF-16 rule may read further. Chunks are concatenated once, and the remainder streams from the same iterator.
+- NUL bytes count as evidence so BOM-less UTF-16 with ASCII-only text can be detected. For a non-EOF sample it tries the complete-character cuts of the candidate encodings before round-trip validation; the decoder still receives the original bytes. At EOF it does not trim bytes to force a result.
+- A sample that remains valid UTF-8 across this bounded look-ahead cancels the fallback and preserves native `FS_NOT_TEXT`. This does not resolve arbitrarily long dual-valid prefixes: full consumption can still report `FS_NOT_TEXT` after native UTF-8 text was emitted, and an encoding rule cannot retract it.
+- A UTF-8 BOM, a NUL in the emitted output, an explicit `'utf8'` choice, or a changed file version also cancels the fallback (native `FS_NOT_TEXT`, or `FS_STALE_VERSION` for a version change). An explicit `'utf8'` resolution delegates to the official stream directly.
+- An explicit UTF-16 choice is probed before the native stream: pure ASCII or invalid UTF-8 decodes as UTF-16 (matching `readText`), while protected UTF-8 keeps the native path. A UTF-8 BOM always keeps the native path.
+- Explicit `gbk` uses the strict GBK table and rejects GB18030-only four-byte characters; automatically detected `gbk` uses the GB18030 table so later four-byte characters still decode. This mirrors the whole-file rules.
+
 ---
 
 ## 2. Why Full-File `chardet` Alone Is Insufficient

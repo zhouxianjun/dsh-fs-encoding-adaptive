@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { TextDecoder } from 'node:util';
 import type { Context } from '@deepseek-ai/cordis';
 import { FsError, fsErrorFromErrno } from '@deepseek-ai/dsh-fs';
 import type {
@@ -24,7 +25,10 @@ import {
   compileEncodingOverrides,
   decodeAndValidateNonUtf8WithPreference,
   detectEolStyle,
+  detectNonUtf8EncodingWithPreference,
   encodeTextStrict,
+  hasNonAsciiByte,
+  hasUtf8Bom,
   isProtectedUtf8Bytes,
   isSupportedTextEncoding,
   isValidUtf8Text,
@@ -36,6 +40,7 @@ import {
 import type {
   CompiledEncodingOverride,
   DecodedText,
+  EncodingDetection,
   EncodingResolver,
   EolStyle,
   NonUtf8Encoding,
@@ -52,8 +57,32 @@ import {
 import type { ReadBytesResult } from '../upstream/atomic-write.js';
 import { applyLiteralEditLf, detectContentEolOrLf, isFsNotTextError } from './edit.js';
 import { TargetLockManager } from './locks.js';
+import {
+  createLegacyStreamDecoder,
+  FALLBACK_CONTEXT_BYTES,
+  FALLBACK_MIN_SAMPLE_BYTES,
+  findFirstSignificantByte,
+  isAsciiText,
+  STREAM_SAMPLE_BYTES,
+} from './stream.js';
+import type { StreamingTextDecoder } from './stream.js';
 
 const DEFAULT_DIFF_BASIS_MAX_BYTES = 10 * 1024 * 1024;
+
+/** Recognize an FS error by code so a peer-loaded `dsh-fs` copy keeps its contract. */
+function hasFsErrorCode(error: unknown): error is { code: string } {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof (error as { code?: unknown }).code === 'string' &&
+    (error as { code: string }).code.startsWith('FS_')
+  );
+}
+
+function isUtf16Encoding(encoding: NonUtf8Encoding): boolean {
+  return encoding === 'utf16le' || encoding === 'utf16be';
+}
 
 export interface EncodingAdaptiveConfig extends LocalConfig {
   readonly encodings?: Record<string, string>;
@@ -589,6 +618,410 @@ export class EncodingAdaptiveLocalFileSystem extends LocalFileSystem {
     );
     this.recordDecoded(target.targetKey, decoded, classified.loaded.info.version);
     return decoded.text;
+  }
+
+  override streamText(target: FsTarget, signal?: AbortSignal): Promise<AsyncIterable<string>> {
+    return Promise.resolve(this.streamNativeThenLegacy(target, signal));
+  }
+
+  private mapStreamError(error: unknown, displayPath: string): unknown {
+    if (error instanceof FsError || hasFsErrorCode(error)) {
+      return error;
+    }
+    if (error instanceof Error && error.name === 'AbortError') {
+      return new FsError('read aborted', 'FS_ABORTED', { cause: error });
+    }
+    return fsErrorFromErrno('read', displayPath, error);
+  }
+
+  /**
+   * Runs the official UTF-8 stream first, holding back the first chunk that
+   * contains non-ASCII text until one further chunk proves the native stream is
+   * still healthy. When the native stream rejects as non-text after emitting
+   * ASCII alone, the file is reopened at that byte offset and decoded as the
+   * resolved legacy encoding. An explicit UTF-16 choice is the one exception: a
+   * pure-ASCII file decodes differently there, so it is probed before the
+   * native stream (see `probeProtectedUtf8`).
+   *
+   * A prefix that stays valid UTF-8 across the bounded look-ahead cannot be
+   * distinguished from real UTF-8 without reading to EOF; such a file keeps
+   * native behavior, and short files, long lines, or an explicit UTF-16 choice
+   * may read further than one page's look-ahead.
+   */
+  private async *streamNativeThenLegacy(
+    target: FsTarget,
+    signal?: AbortSignal,
+  ): AsyncIterable<string> {
+    try {
+      const info = await this.stat(target, signal);
+      if (!info || info.type !== 'file') {
+        yield* await super.streamText(target, signal);
+        return;
+      }
+      const resolution = (await this.resolveTargetWithCache(target, info.version, signal))
+        .resolution;
+      if (resolution.kind === 'utf8') {
+        yield* await super.streamText(target, signal);
+        return;
+      }
+      const nativeError = new FsError(
+        `cannot read "${target.displayPath}": invalid UTF-8 text`,
+        'FS_NOT_TEXT',
+      );
+
+      if (
+        resolution.kind === 'non-utf8' &&
+        isUtf16Encoding(resolution.preference.encoding) &&
+        !(await this.probeProtectedUtf8(target, signal))
+      ) {
+        yield* this.streamLegacy(
+          target,
+          info.version,
+          info.size,
+          0,
+          false,
+          nativeError,
+          resolution,
+          signal,
+        );
+        return;
+      }
+
+      let emittedBytes = 0;
+      let pending: string | null = null;
+      let committed = false;
+      let hasNul = false;
+      const native = await super.streamText(target, signal);
+      try {
+        for await (const chunk of native) {
+          this.checkAborted(signal);
+          hasNul ||= chunk.includes('\u0000');
+          if (pending !== null) {
+            // One healthy chunk past the first non-ASCII block commits the file
+            // to the native UTF-8 path; the held block is emitted in order.
+            committed = true;
+            const held = pending;
+            pending = null;
+            if (held.length > 0) {
+              yield held;
+              this.checkAborted(signal);
+            }
+          }
+          if (committed || isAsciiText(chunk)) {
+            if (!committed) {
+              emittedBytes += chunk.length;
+            }
+            if (chunk.length > 0) {
+              yield chunk;
+            }
+            continue;
+          }
+          pending = chunk;
+        }
+        this.checkAborted(signal);
+        if (pending !== null && pending.length > 0) {
+          yield pending;
+        }
+      } catch (error) {
+        if (committed || hasNul || !hasFsErrorCode(error) || error.code !== 'FS_NOT_TEXT') {
+          throw error;
+        }
+        yield* this.streamLegacy(
+          target,
+          info.version,
+          info.size,
+          emittedBytes,
+          pending !== null,
+          error,
+          resolution,
+          signal,
+        );
+      }
+    } catch (error) {
+      throw this.mapStreamError(error, target.displayPath);
+    }
+  }
+
+  private checkAborted(signal?: AbortSignal): void {
+    if (signal?.aborted) {
+      throw new FsError('read aborted', 'FS_ABORTED');
+    }
+  }
+
+  private async readChunk(
+    iterator: AsyncIterator<Buffer>,
+    signal?: AbortSignal,
+  ): Promise<Buffer | null> {
+    this.checkAborted(signal);
+    const next = await iterator.next();
+    if (next.done) {
+      return null;
+    }
+    return Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value as Uint8Array);
+  }
+
+  /**
+   * Streaming probe used only for an explicit UTF-16 choice. It mirrors the
+   * whole-file `isProtectedUtf8Bytes` rule: a UTF-8 BOM, or non-ASCII valid
+   * UTF-8 without a NUL in the leading 8192 bytes, keeps the native path; pure
+   * ASCII and invalid UTF-8 fall through to UTF-16 (matching `readText`).
+   */
+  private async probeProtectedUtf8(target: FsTarget, signal?: AbortSignal): Promise<boolean> {
+    const stream = fs.createReadStream(target.targetKey, signal === undefined ? {} : { signal });
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let offset = 0;
+    let hasNonAscii = false;
+    try {
+      for await (const chunk of stream) {
+        if (offset === 0 && hasUtf8Bom(chunk)) {
+          return true;
+        }
+        const leading = chunk.subarray(0, Math.max(0, Math.min(chunk.length, 8192 - offset)));
+        if (leading.includes(0)) {
+          // `isProtectedUtf8Bytes` rejects a NUL in the leading sample.
+          return false;
+        }
+        if (hasNonAsciiByte(chunk)) {
+          hasNonAscii = true;
+        }
+        try {
+          decoder.decode(chunk, { stream: true });
+        } catch {
+          return false;
+        }
+        offset += chunk.length;
+      }
+      try {
+        decoder.decode();
+      } catch {
+        return false;
+      }
+      return hasNonAscii;
+    } finally {
+      stream.destroy();
+    }
+  }
+
+  private async *streamLegacy(
+    target: FsTarget,
+    expectedVersion: FsVersion,
+    fileSize: number | undefined,
+    startOffset: number,
+    needsSecondBlock: boolean,
+    nativeError: unknown,
+    resolution: TargetEncodingResolution,
+    signal?: AbortSignal,
+  ): AsyncIterable<string> {
+    const preference = resolution.kind === 'non-utf8' ? resolution.preference : undefined;
+    const explicitUtf16 = preference !== undefined && isUtf16Encoding(preference.encoding);
+    if (explicitUtf16 && startOffset !== 0) {
+      // A UTF-16 file cannot produce an ASCII-only raw prefix, so an explicit
+      // UTF-16 choice can only align at byte 0.
+      throw nativeError;
+    }
+
+    const current = await this.stat(target, signal);
+    if (!current || current.type !== 'file' || current.version !== expectedVersion) {
+      throw new FsError(
+        `cannot read "${target.displayPath}": file changed during read`,
+        'FS_STALE_VERSION',
+      );
+    }
+    if (startOffset > 0) {
+      const head = Buffer.from(await this.readByteRange(target, { offset: 0, length: 3 }, signal));
+      if (hasUtf8Bom(head)) {
+        // The official stream stripped the BOM before emitting, so the emitted
+        // byte count is not a raw file offset. Keep the native path.
+        throw nativeError;
+      }
+    }
+
+    const stream = fs.createReadStream(target.targetKey, {
+      start: startOffset,
+      ...(signal === undefined ? {} : { signal }),
+    });
+    const iterator = stream[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
+    try {
+      const { raw, eof } = await this.readFallbackSample(
+        iterator,
+        fileSize,
+        startOffset,
+        needsSecondBlock,
+        signal,
+      );
+      if (startOffset === 0 && hasUtf8Bom(raw)) {
+        throw nativeError;
+      }
+
+      let sample = raw;
+      let sampleStart = 0;
+      if (!explicitUtf16) {
+        const first = findFirstSignificantByte(raw);
+        if (first < 0) {
+          throw nativeError;
+        }
+        const prefixLength = Math.max(0, first - FALLBACK_CONTEXT_BYTES);
+        sample = raw.subarray(prefixLength);
+        sampleStart = startOffset + prefixLength;
+        if (isValidUtf8Text(sample)) {
+          // The bounded sample is still a valid UTF-8 prefix, so native
+          // protection wins instead of re-decoding real UTF-8 as legacy text.
+          throw nativeError;
+        }
+      }
+
+      const detection = this.detectFallbackEncoding(
+        sample,
+        sampleStart,
+        eof,
+        preference,
+        target.displayPath,
+      );
+      yield* this.decodeSampleAndRest(
+        iterator,
+        raw,
+        createLegacyStreamDecoder(detection.encoding, detection.hasBom, target.displayPath, {
+          autoGbk: preference === undefined || preference.source === 'chardet',
+        }),
+        eof,
+        signal,
+      );
+    } finally {
+      stream.destroy();
+    }
+  }
+
+  /**
+   * Reads at least one 64 KiB block and keeps reading until the detected
+   * region holds 8 KiB. When the native stream had held a non-ASCII block, its
+   * failure point may still sit inside a valid UTF-8 prefix, so one more block
+   * is read before deciding. Chunks are concatenated once, and the sample stays
+   * bounded.
+   */
+  private async readFallbackSample(
+    iterator: AsyncIterator<Buffer>,
+    fileSize: number | undefined,
+    startOffset: number,
+    needsSecondBlock: boolean,
+    signal?: AbortSignal,
+  ): Promise<{ raw: Buffer; eof: boolean }> {
+    const chunks: Buffer[] = [];
+    let length = 0;
+    let first = -1;
+    let ended = false;
+    const atEnd = (): boolean =>
+      ended || (fileSize !== undefined && startOffset + length >= fileSize);
+    const sampleStart = (): number => Math.max(0, first - FALLBACK_CONTEXT_BYTES);
+    const pull = async (): Promise<boolean> => {
+      const chunk = await this.readChunk(iterator, signal);
+      if (chunk === null) {
+        ended = true;
+        return false;
+      }
+      if (first < 0) {
+        const index = findFirstSignificantByte(chunk);
+        if (index >= 0) {
+          first = length + index;
+        }
+      }
+      chunks.push(chunk);
+      length += chunk.length;
+      return true;
+    };
+    const sampleCap = STREAM_SAMPLE_BYTES * (needsSecondBlock ? 2 : 1) + FALLBACK_MIN_SAMPLE_BYTES;
+    while (!atEnd() && length < sampleCap) {
+      if (length >= STREAM_SAMPLE_BYTES) {
+        const enoughContext = first < 0 || length - sampleStart() >= FALLBACK_MIN_SAMPLE_BYTES;
+        const needSecond = needsSecondBlock && length < STREAM_SAMPLE_BYTES * 2;
+        if (enoughContext && !needSecond) {
+          break;
+        }
+      }
+      if (!(await pull())) {
+        break;
+      }
+    }
+    return { raw: Buffer.concat(chunks, length), eof: atEnd() };
+  }
+
+  private detectFallbackEncoding(
+    initial: Buffer,
+    sampleStart: number,
+    eof: boolean,
+    preference: NonUtf8Preference | undefined,
+    displayPath: string,
+  ): EncodingDetection {
+    // A successful detection already round-trips, so it ends on a character
+    // boundary; the cuts merely retry when the sample splits the last character.
+    const cuts = eof ? [0] : [0, 1, 2, 3, 4].filter((cut) => cut < initial.length);
+    let lastError: unknown;
+    let fallback: EncodingDetection | undefined;
+    for (const cut of cuts) {
+      const trimmed = cut === 0 ? initial : initial.subarray(0, initial.length - cut);
+      if (preference === undefined && !hasNonAsciiByte(trimmed) && !trimmed.includes(0)) {
+        continue;
+      }
+      try {
+        const detection = detectNonUtf8EncodingWithPreference(
+          preference === undefined && sampleStart > 0
+            ? Buffer.concat([Buffer.from([0x41]), trimmed])
+            : trimmed,
+          displayPath,
+          preference,
+          [],
+          undefined,
+        );
+        if (preference !== undefined || detection.confident) {
+          return detection;
+        }
+        fallback ??= detection;
+      } catch (error) {
+        lastError = error;
+        if (!isFsNotTextError(error)) {
+          throw error;
+        }
+      }
+    }
+    if (fallback !== undefined) {
+      return fallback;
+    }
+    if (lastError instanceof Error) {
+      throw lastError;
+    }
+    throw new FsError(`cannot read "${displayPath}": not text`, 'FS_NOT_TEXT');
+  }
+
+  private async *decodeSampleAndRest(
+    iterator: AsyncIterator<Buffer>,
+    initial: Buffer,
+    decoder: StreamingTextDecoder,
+    eof: boolean,
+    signal?: AbortSignal,
+  ): AsyncIterable<string> {
+    this.checkAborted(signal);
+    if (initial.length > 0) {
+      const text = decoder.write(initial);
+      if (text.length > 0) {
+        yield text;
+      }
+    }
+    if (!eof) {
+      for (;;) {
+        const chunk = await this.readChunk(iterator, signal);
+        if (chunk === null) {
+          break;
+        }
+        const text = decoder.write(chunk);
+        if (text.length > 0) {
+          yield text;
+        }
+      }
+    }
+    this.checkAborted(signal);
+    const tail = decoder.end();
+    if (tail.length > 0) {
+      yield tail;
+    }
   }
 
   override async writeText(
