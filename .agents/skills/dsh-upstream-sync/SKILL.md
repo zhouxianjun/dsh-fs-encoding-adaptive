@@ -19,6 +19,8 @@ This skill guides read-only comparison, dependency alignment, selective synchron
 - Never fabricate APIs or assume unconfirmed framework capabilities: if an API, behavior, or upstream source/doc path cannot be verified from installed packages or the located `deepseek-harness` repo, state the gap explicitly and ask the user.
 - Never bump this package's own `version` in `package.json` unless explicitly asked for a release.
 - Preserve all encoding-adaptive guarantees (UTF-8 passthrough via `super.*`, byte-exact non-UTF-8 round-trips, BOM/EOL preservation, sandbox containment, atomic writes, and `FsVersion` parity).
+- Synchronization uses minimal TypeScript source copying into `src/upstream/` only: no source patches, patch generators, hash pins, or manual-compile test steps. Copy only necessary source that has no public-API replacement, preserve upstream structure, MIT license, and per-file source/version plus modification notes, and keep `lib/` produced by plain `tsc` only.
+- During every sync, review each synchronized file and override against the lowest supported upstream version (`peerDependencies` floor): if equivalent official native behavior or public API exists, delete the replacement or switch to the official API and validate. Report each removed or retained item with its reason. Include `workspace-changes` in this review.
 
 ## Step 1: Locate Upstream Source & Inspect Versions
 
@@ -55,6 +57,7 @@ Inspect diffs in `$DSH_REPO` for every copied or mirrored area:
 | `src/fs/local.ts` | `packages/fs/fs-local/src/index.ts` | Non-UTF-8 fallback paths mirror upstream guards, diff basis, abort checkpoints, and `moveFile` outcome |
 | `src/search/grep.ts` | `packages/fs/tool-fs-search/src/grep.ts`, `search-core.ts` | `tools/execute` grep hook contract & `runRipgrep` / `parseGrepArgs` / `parseGrepMatches` APIs |
 | `src/read-notice.ts` | `packages/fs/tool-fs/src/read.ts`, `packages/fs/tool-str-replace-editor/src/index.ts`, `packages/llm/llm/src/message.ts` | `read` / `str_replace_editor` (`view`) arg names and `createUserMessage` contract |
+| `src/upstream/workspace-changes/` | `packages/deliverables/workspace-changes/src/` (`@deepseek-ai/dsh-workspace-changes@0.3.0-rc.5`) | Encoding-aware `workspaceChanges` replacement; raw `cat-file blob` bytes and snapshot/capture decoding through `decodeTextSnapshot`; activation/config bridge |
 | `cordis.patch.yml` | `packages/bundle/base/cordis.patch.yml` | Built-in `fs-sandbox` plugin entry ID |
 
 Focus especially on:
@@ -63,6 +66,7 @@ Focus especially on:
 - Atomic staging/cleanup (`writeFileAtomic`, Windows `copyFileDaclWin32` / `replaceFileWin32`, `createIfAbsent` hard-link handling)
 - Sandbox containment (`isPathUnder`, `writableRoots`, `checkedTarget`)
 - Search tool concurrency/args/spill hooks and `read` / `str_replace_editor` argument shapes
+- Workspace-changes snapshots, captures, low-level git output parsing, loader/composition activation, and encoding bridge paths (`src/upstream/workspace-changes/`)
 
 ## Step 4: Synchronize Dependencies & Code
 
@@ -72,7 +76,8 @@ Focus especially on:
    - Run `pnpm install` / `pnpm update "@deepseek-ai/*"` as needed, then run `pnpm peers check` (if available).
 2. Apply relevant upstream fixes to `src/upstream/` and `src/fs/` while keeping intentional encoding-adaptive deviations intact.
 3. Update the upstream package/version or commit provenance comments in `src/upstream/*.ts` headers.
-4. Add or adjust tests only for concrete regression risks or changed boundary contracts.
+4. Review every synchronized file and override for necessity at the peer-dependency floor; remove or replace with official public APIs when equivalent behavior exists.
+5. Add or adjust tests only for concrete regression risks or changed boundary contracts.
 
 ## Step 5: Verify End-to-End
 
@@ -91,4 +96,5 @@ Summarize:
 1. Compared revisions (global `dsh` version, workspace dependency version, `$DSH_REPO` tag & `HEAD`)
 2. Changes adopted vs deferred/skipped (with reasons)
 3. Any unconfirmed framework capabilities or missing paths (explicitly flagged, never guessed)
-4. Exact commands run after the final edit and their observed results
+4. Synchronized-code necessity review: files eliminated (replaced by official behavior/public API) vs retained, with reasons
+5. Exact commands run after the final edit and their observed results

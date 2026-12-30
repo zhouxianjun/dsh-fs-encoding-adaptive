@@ -4,6 +4,20 @@
 # confinement when sandbox is enabled).
 - id: fs-sandbox
   disabled: true
+
+# Replace the Web changed-files recorder with the encoding-aware entry served
+# by this package. The official row stays in the composition so its existing
+# `config` is inherited. The name assertion makes the patch a no-op on a
+# different row; the expression disables it only in a Web composition. A later
+# profile `disabled: true/false` becomes a boolean and makes the replacement
+# yield, so an explicit off switch stays off and an explicitly enabled official
+# service is not duplicated.
+- id: workspace-changes
+  name: '@deepseek-ai/dsh-workspace-changes'
+  disabled: !!js "!!ctx.get('profileContext')?.startedBundles?.includes('@deepseek-ai/dsh-web-app')"
 - insert:
     - id: fs-encoding-adaptive
       name: '@12inch-glorysoft/dsh-fs-encoding-adaptive'
+    - id: workspace-changes-encoding-adaptive
+      name: '@12inch-glorysoft/dsh-fs-encoding-adaptive/workspace-changes'
+      disabled: !!js "!ctx.get('profileContext')?.startedBundles?.includes('@deepseek-ai/dsh-web-app')"

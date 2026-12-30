@@ -95,6 +95,15 @@ export interface CreateTextOptions {
   readonly sandboxPolicy?: SandboxExecutionPolicy;
 }
 
+/** Path facts for decoding already-read bytes without touching the work tree. */
+export interface DecodeSnapshotOptions {
+  /** Path a filesystem caller would use, matched against `config.encodings` and resolver callbacks. */
+  readonly filePath: string;
+  /** Absolute path of the original file, passed to resolver callbacks as `realPath`. */
+  readonly realPath?: string;
+  readonly signal?: AbortSignal;
+}
+
 type TargetEncodingResolution =
   | { readonly kind: 'utf8'; readonly source: 'callback' | 'override' | 'detect' | 'explicit' }
   | { readonly kind: 'non-utf8'; readonly preference: NonUtf8Preference }
@@ -188,6 +197,47 @@ export class EncodingAdaptiveLocalFileSystem extends LocalFileSystem {
       overrides: this.overrides,
       onWarn: this.warnLog,
     });
+  }
+
+  /**
+   * Decode bytes that were already read from a snapshot blob or a whole-file
+   * capture. This is a read-only view of the same resolution path as
+   * `readText`: the dynamic resolver, `config.encodings`, protected UTF-8, and
+   * automatic detection apply, but nothing is cached and no path is re-read.
+   * A side that cannot be decoded as supported text falls back to the official
+   * UTF-8 decoding so a comparison still renders.
+   */
+  async decodeTextSnapshot(raw: Buffer, options: DecodeSnapshotOptions): Promise<string> {
+    const preference = await this.resolvePreference(
+      options.filePath,
+      options.realPath,
+      options.signal,
+    );
+    if (preference?.encoding === 'utf8') {
+      return raw.toString('utf8');
+    }
+    if (isProtectedUtf8Bytes(raw)) {
+      return raw.toString('utf8');
+    }
+    if (!preference && isValidUtf8Text(raw)) {
+      return raw.toString('utf8');
+    }
+    try {
+      return decodeAndValidateNonUtf8WithPreference(
+        raw,
+        options.filePath,
+        preference
+          ? { encoding: preference.encoding, source: preference.source, confident: true }
+          : undefined,
+        [],
+        this.config.cwd,
+      ).text;
+    } catch (error) {
+      if (!hasFsErrorCode(error) || error.code !== 'FS_NOT_TEXT') {
+        throw error;
+      }
+      return raw.toString('utf8');
+    }
   }
 
   async withEncodingLock<T>(key: string, fn: () => Promise<T>): Promise<T> {

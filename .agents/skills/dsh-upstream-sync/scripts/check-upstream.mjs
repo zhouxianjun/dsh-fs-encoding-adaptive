@@ -12,6 +12,7 @@ const UPSTREAM_CHECK_PATHS = [
   'packages/util/file-operations',
   'packages/sandbox',
   'packages/llm/llm',
+  'packages/deliverables/workspace-changes',
   'packages/bundle/base/cordis.patch.yml',
 ];
 
@@ -197,14 +198,23 @@ function main() {
   printSection('src/upstream Provenance Headers');
   const upstreamDir = path.join(repoRoot, 'src', 'upstream');
   if (fs.existsSync(upstreamDir)) {
-    for (const file of fs.readdirSync(upstreamDir).sort()) {
-      const fullPath = path.join(upstreamDir, file);
-      if (!fs.statSync(fullPath).isFile()) {
-        continue;
+    const listFiles = (dir) => {
+      const files = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...listFiles(fullPath));
+        } else if (entry.isFile() && /\.(ts|mjs|js)$/u.test(entry.name)) {
+          files.push(fullPath);
+        }
       }
+      return files;
+    };
+    for (const fullPath of listFiles(upstreamDir)) {
       const lines = fs.readFileSync(fullPath, 'utf8').split(/\r?\n/u).slice(0, 8);
       const refLine = lines.find((line) => line.includes('@deepseek-ai/')) ?? lines[1] ?? '';
-      console.log(`  src/upstream/${file}: ${refLine.replace(/^\s*\*\s?/u, '').trim()}`);
+      const rel = path.relative(repoRoot, fullPath).split(path.sep).join('/');
+      console.log(`  ${rel}: ${refLine.replace(/^\s*(\*|\/\/)\s?/u, '').trim()}`);
     }
   }
 

@@ -74,6 +74,18 @@ Mounted synchronously with the active `FileSystem` service:
 - `cwd` (`string`, optional): Base directory for relative paths.
 - `diffBasisMaxBytes` (`number`, default `10 MiB`): Max UTF-8 byte limit per diff basis side for presentation only (`before: null` when exceeded). Does not cap `writeText` encoding detection or preservation.
 
+## Workspace Change Decoding (`workspaceChanges`)
+
+The package exposes an encoding-aware replacement for the Web changed-files recorder at `@12inch-glorysoft/dsh-fs-encoding-adaptive/workspace-changes`. It keeps the official `workspaceChanges.summary` / `diff` contract, limits, snapshots, captures, cancellation, and cleanup.
+
+1. The bundle patch disables the official `workspace-changes` row only in a Web composition, then inserts this entry; the official row stays in the composition so its config is inherited.
+2. The replacement reads raw `git cat-file blob` bytes and captured copies, and decodes them through the active filesystem's resolver, `config.encodings`, protected-UTF-8 rule, and detection algorithm. Other Git commands keep the official implementation.
+3. `src/upstream/workspace-changes/bridge.ts` activates only while the official row still carries this plugin's exact disable expression. A later explicit `disabled: true` (recording off) or `disabled: false` (official row enabled) makes the replacement yield instead of reopening or duplicating it.
+
+- **Synchronized TypeScript source**: the minimal necessary official implementation is kept as readable TypeScript under `src/upstream/workspace-changes/`, synced from `@deepseek-ai/dsh-workspace-changes@0.3.0-rc.5` (`src/`, MIT; `LICENSE` is shipped with the package alongside it). Public `Config`, `inject`, `name`, and the shared summary/diff types are re-exported from the official package entry instead of being copied, so `@deepseek-ai/dsh-workspace-changes` is declared as an optional peer dependency (required only when `./workspace-changes` is loaded). Each file records its upstream source and deviations; `pnpm build` is a plain `tsc` compile with no patch or generator step. `src/fs/local.ts` adds `decodeTextSnapshot` so snapshot blobs and captured copies share the same read-only decoding path without re-reading files or populating caches.
+- **Configuration**: `timeoutMs`, `outputMaxBytes`, `maxFiles`, `maxFileBytes`, and `diffTimeoutMs` are inherited from the official row when the enhanced row does not set them; explicit enhanced values win. Invalid inherited bounds fail plugin load rather than being widened. Encoding rules are configured on the filesystem plugin, not here.
+- **Migration and limits**: an existing explicit `disabled: true` on `workspace-changes` stays off; to hide the card, disable either row. An explicit `disabled: false` restores the official implementation, and configuration changes take effect after a restart. Non-Git coverage remains limited to file-tool captures, and summaries/comparisons live only until the Host session is disposed, so a restart has no earlier card. Low-confidence automatic detection may display differently from an explicitly configured rule.
+
 ## Sandbox Compatibility Note
 
 The plugin declares `sandboxPolicy` as a required Cordis dependency (`inject: ['sandboxPolicy']`). When `sandbox: true` (default), `EncodingAdaptiveSandboxedFileSystem extends EncodingAdaptiveLocalFileSystem` and enforces per-call `sandboxPolicy` confinement (`checkedTarget`, synced cleanly from `@deepseek-ai/dsh-fs-sandbox` into `src/upstream/sandbox-fence.ts`) on `createText` and all five mutating `FileSystem` operations before calling `super.*`. When `sandbox: false`, `EncodingAdaptiveLocalFileSystem` is instantiated directly without mutation confinement checks.

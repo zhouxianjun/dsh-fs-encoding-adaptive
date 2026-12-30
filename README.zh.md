@@ -74,6 +74,18 @@
 - `cwd`（`string`，可选）：相对路径的基准目录。
 - `diffBasisMaxBytes`（`number`，默认 `10 MiB`）：仅用于展示的 diff 基准单侧最大 UTF-8 字节数限制（超出时 `before: null`）。不会限制 `writeText` 的编码检测或保留。
 
+## 工作区变更解码（`workspaceChanges`）
+
+本包在 `@12inch-glorysoft/dsh-fs-encoding-adaptive/workspace-changes` 提供编码感知的 Web 变更记录器替代入口，保持官方 `workspaceChanges.summary` / `diff` 契约、限额、快照、捕获、取消与清理。
+
+1. 组合包补丁仅在 Web 组合中禁用官方 `workspace-changes` 行并插入本入口；官方行仍留在组合中，以便继承其配置。
+2. 替代入口读取 `git cat-file blob` 的原始字节与捕获副本，通过活动文件系统的 resolver、`config.encodings`、受保护 UTF-8 规则和检测算法解码；其他 Git 命令保持官方实现。
+3. `src/upstream/workspace-changes/bridge.ts` 仅在官方行仍带有本插件的精确禁用表达式时激活。之后 profile 显式写入 `disabled: true`（关闭记录）或 `disabled: false`（启用官方行）时，替代入口让位，不会重开或重复服务。
+
+- **同步的 TypeScript 源码**：只在 `src/upstream/workspace-changes/` 保留无法通过公开接口替代的必要官方源码，按原结构同步自 `@deepseek-ai/dsh-workspace-changes@0.3.0-rc.5`（`src/`，MIT；随包附带 `LICENSE`）。公开的 `Config`、`inject`、`name` 及摘要/diff 共享类型直接从官方包入口再导出而不复制，因此将 `@deepseek-ai/dsh-workspace-changes` 声明为可选 peer 依赖（仅在加载 `./workspace-changes` 时需要）。每个文件标注上游来源与修改点。`pnpm build` 只是普通 `tsc` 编译，不包含补丁或生成步骤。`src/fs/local.ts` 新增 `decodeTextSnapshot`，使快照 blob 与捕获副本共用同一条只读解码路径，不重读文件、不写入缓存。
+- **配置**：增强行未显式设置时，`timeoutMs`、`outputMaxBytes`、`maxFiles`、`maxFileBytes`、`diffTimeoutMs` 从官方行继承；增强行显式值优先。继承到的无效限额会使插件加载失败，不会静默放宽。编码规则继续在文件系统插件上配置。
+- **迁移与限制**：官方行上已有的显式 `disabled: true` 会保持关闭；要隐藏卡片可禁用任一行。显式 `disabled: false` 会恢复官方实现，配置变更在重启后生效。非 Git 覆盖仍限于 file-tool 捕获；摘要与比较仅存活到 Host Session 释放，重启后没有旧卡片；低置信度自动检测的展示可能与显式规则不同。
+
 ## 沙箱兼容性说明
 
 本插件将 `sandboxPolicy` 声明为必需的 Cordis 依赖（`inject: ['sandboxPolicy']`）。当 `sandbox: true`（默认）时，`EncodingAdaptiveSandboxedFileSystem extends EncodingAdaptiveLocalFileSystem` 会在调用 `super.*` 之前，对 `createText` 以及全部五个修改类 `FileSystem` 操作按次强制执行 `sandboxPolicy` 范围校验（`checkedTarget`，从 `@deepseek-ai/dsh-fs-sandbox` 干净同步至 `src/upstream/sandbox-fence.ts`）。当 `sandbox: false` 时，将直接实例化 `EncodingAdaptiveLocalFileSystem`，不执行写入沙箱约束检查。

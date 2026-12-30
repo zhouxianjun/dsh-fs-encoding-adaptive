@@ -38,6 +38,9 @@ importers:
       chardet:
         specifier: 2.2.0
         version: 2.2.0
+      diff:
+        specifier: ^9.0.0
+        version: 9.0.0
       iconv-lite:
         specifier: ^0.6.3
         version: 0.6.3
@@ -51,6 +54,9 @@ importers:
       '@deepseek-ai/dsh-sandbox-policy':
         specifier: ^0.3.0-rc.5
         version: 0.3.0-rc.5(89fab42d0b22e895c4626f27c71620da)
+      '@deepseek-ai/dsh-session':
+        specifier: ^0.3.0-rc.5
+        version: 0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-llm@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)))
       '@deepseek-ai/dsh-session-data-persisted':
         specifier: ^0.3.0-rc.5
         version: 0.3.0-rc.5(7b783a291b4f62445002e50abc876848)
@@ -60,6 +66,9 @@ importers:
       '@deepseek-ai/dsh-spill-local':
         specifier: ^0.3.0-rc.5
         version: 0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-spill@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-llm@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)))(@deepseek-ai/dsh-session@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-llm@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)))))
+      '@deepseek-ai/dsh-subprocess':
+        specifier: ^0.3.0-rc.5
+        version: 0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1))(@deepseek-ai/dsh-http-proxy@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1))
       '@deepseek-ai/dsh-subprocess-local':
         specifier: ^0.3.0-rc.5
         version: 0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1))(@deepseek-ai/dsh-subprocess@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1))(@deepseek-ai/dsh-http-proxy@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)))(@deepseek-ai/dsh-timeout@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1))
@@ -81,6 +90,9 @@ importers:
       '@deepseek-ai/dsh-working-directory':
         specifier: ^0.3.0-rc.5
         version: 0.3.0-rc.5(1bacc72387b93138b25a7327784ffe7c)
+      '@deepseek-ai/dsh-workspace-changes':
+        specifier: 0.3.0-rc.5
+        version: 0.3.0-rc.5(d1c3a14fbf9f3e955a6762aadd6ca90f)
       '@types/node':
         specifier: ^22.15.0
         version: 22.20.5
@@ -440,6 +452,17 @@ packages:
       '@deepseek-ai/dsh-llm': 0.3.0-rc.5
       '@deepseek-ai/dsh-session': 0.3.0-rc.5
       '@deepseek-ai/dsh-session-projection': 0.3.0-rc.5
+
+  '@deepseek-ai/dsh-workspace-changes@0.3.0-rc.5':
+    resolution: {integrity: sha512-YoFkMCrDdlPo4CIvcbHkeXZlAjenOkRkau1tK/TlFtFDuFbTuX45AmIA0w2NQaNL0PBQuj5VSNKQ0m+X3irNPg==}
+    peerDependencies:
+      '@deepseek-ai/cordis': ~4.2.1
+      '@deepseek-ai/dsh-agent': 0.3.0-rc.5
+      '@deepseek-ai/dsh-fs': 0.3.0-rc.5
+      '@deepseek-ai/dsh-session': 0.3.0-rc.5
+      '@deepseek-ai/dsh-subprocess': 0.3.0-rc.5
+      '@deepseek-ai/dsh-tools': 0.3.0-rc.5
+      '@deepseek-ai/dsh-working-directory': 0.3.0-rc.5
 
   '@deepseek-ai/schemastery@3.20.1':
     resolution: {integrity: sha512-VO/7ZNkNYFUgyZu/ncJBvBmSI6K9WIdUbPByaFxHHANPS+89XTOYBNffU3MWJv6V9ZT0LfmaQDHzW8G8zrxZOQ==}
@@ -1824,6 +1847,18 @@ snapshots:
       '@deepseek-ai/schemastery': 3.20.1
       zod: 4.6.6
 
+  '@deepseek-ai/dsh-workspace-changes@0.3.0-rc.5(d1c3a14fbf9f3e955a6762aadd6ca90f)':
+    dependencies:
+      '@deepseek-ai/cordis': 4.2.1
+      '@deepseek-ai/dsh-agent': 0.3.0-rc.5(7a07ba5a81908e27f09b3d8d8d61a9b2)
+      '@deepseek-ai/dsh-fs': 0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1))(@deepseek-ai/dsh-sandbox@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1))(@deepseek-ai/dsh-llm@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)))(@deepseek-ai/dsh-session@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-llm@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)))))
+      '@deepseek-ai/dsh-session': 0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-llm@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)))
+      '@deepseek-ai/dsh-subprocess': 0.3.0-rc.5(@deepseek-ai/cordis@4.2.1)(@deepseek-ai/dsh-error@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1))(@deepseek-ai/dsh-http-proxy@0.3.0-rc.5(@deepseek-ai/cordis@4.2.1))
+      '@deepseek-ai/dsh-tools': 0.3.0-rc.5(d8d54c066578c93aec5176dee193d706)
+      '@deepseek-ai/dsh-working-directory': 0.3.0-rc.5(1bacc72387b93138b25a7327784ffe7c)
+      '@deepseek-ai/schemastery': 3.20.1
+      diff: 9.0.0
+
   '@deepseek-ai/schemastery@3.20.1':
     dependencies:
       '@deepseek-ai/cosmokit': 1.10.1
@@ -2203,41 +2238,29 @@ snapshots:
       loupe: 3.2.1
       tinyrainbow: 2.0.0
 
-  '@vscode/ripgrep-darwin-arm64@1.18.0':
-    optional: true
+  '@vscode/ripgrep-darwin-arm64@1.18.0': {}
 
-  '@vscode/ripgrep-darwin-x64@1.18.0':
-    optional: true
+  '@vscode/ripgrep-darwin-x64@1.18.0': {}
 
-  '@vscode/ripgrep-linux-arm64@1.18.0':
-    optional: true
+  '@vscode/ripgrep-linux-arm64@1.18.0': {}
 
-  '@vscode/ripgrep-linux-arm@1.18.0':
-    optional: true
+  '@vscode/ripgrep-linux-arm@1.18.0': {}
 
-  '@vscode/ripgrep-linux-ia32@1.18.0':
-    optional: true
+  '@vscode/ripgrep-linux-ia32@1.18.0': {}
 
-  '@vscode/ripgrep-linux-ppc64@1.18.0':
-    optional: true
+  '@vscode/ripgrep-linux-ppc64@1.18.0': {}
 
-  '@vscode/ripgrep-linux-riscv64@1.18.0':
-    optional: true
+  '@vscode/ripgrep-linux-riscv64@1.18.0': {}
 
-  '@vscode/ripgrep-linux-s390x@1.18.0':
-    optional: true
+  '@vscode/ripgrep-linux-s390x@1.18.0': {}
 
-  '@vscode/ripgrep-linux-x64@1.18.0':
-    optional: true
+  '@vscode/ripgrep-linux-x64@1.18.0': {}
 
-  '@vscode/ripgrep-win32-arm64@1.18.0':
-    optional: true
+  '@vscode/ripgrep-win32-arm64@1.18.0': {}
 
-  '@vscode/ripgrep-win32-ia32@1.18.0':
-    optional: true
+  '@vscode/ripgrep-win32-ia32@1.18.0': {}
 
-  '@vscode/ripgrep-win32-x64@1.18.0':
-    optional: true
+  '@vscode/ripgrep-win32-x64@1.18.0': {}
 
   '@vscode/ripgrep@1.18.0':
     optionalDependencies:

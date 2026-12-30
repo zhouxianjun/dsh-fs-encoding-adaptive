@@ -26,7 +26,8 @@
     "locale/*.json",
     "README.md",
     "README.zh.md",
-    "docs/*.md"
+    "docs/*.md",
+    "src/upstream/workspace-changes/LICENSE"
   ],
   "type": "module",
   "main": "lib/index.js",
@@ -35,6 +36,10 @@
     ".": {
       "types": "./lib/types/index.d.ts",
       "default": "./lib/index.js"
+    },
+    "./workspace-changes": {
+      "types": "./lib/types/upstream/workspace-changes/index.d.ts",
+      "default": "./lib/upstream/workspace-changes/index.js"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
@@ -63,15 +68,18 @@
   },
   "dependencies": {
     "chardet": "2.2.0",
+    "diff": "^9.0.0",
     "iconv-lite": "^0.6.3",
     "koffi": "3.1.1"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-agent": "^0.3.0-rc.5",
     "@deepseek-ai/dsh-sandbox-policy": "^0.3.0-rc.5",
+    "@deepseek-ai/dsh-session": "^0.3.0-rc.5",
     "@deepseek-ai/dsh-session-data-persisted": "^0.3.0-rc.5",
     "@deepseek-ai/dsh-session-projection": "^0.3.0-rc.5",
     "@deepseek-ai/dsh-spill-local": "^0.3.0-rc.5",
+    "@deepseek-ai/dsh-subprocess": "^0.3.0-rc.5",
     "@deepseek-ai/dsh-subprocess-local": "^0.3.0-rc.5",
     "@deepseek-ai/dsh-system-prompt": "^0.3.0-rc.5",
     "@deepseek-ai/dsh-tool-fs": "^0.3.0-rc.5",
@@ -79,6 +87,7 @@
     "@deepseek-ai/dsh-tool-str-replace-editor": "^0.3.0-rc.5",
     "@deepseek-ai/dsh-util-values": "^0.3.0-rc.5",
     "@deepseek-ai/dsh-working-directory": "^0.3.0-rc.5",
+    "@deepseek-ai/dsh-workspace-changes": "0.3.0-rc.5",
     "@types/node": "^22.15.0",
     "oxfmt": "^0.78.0",
     "oxlint": "^1.93.0",
@@ -98,10 +107,14 @@
     "@deepseek-ai/dsh-tool-fs-search": ">=0.3.0-rc.4 <0.4.0",
     "@deepseek-ai/dsh-tools": ">=0.3.0-rc.4 <0.4.0",
     "@deepseek-ai/dsh-working-directory": ">=0.3.0-rc.4 <0.4.0",
+    "@deepseek-ai/dsh-workspace-changes": ">=0.3.0-rc.4 <0.4.0",
     "@deepseek-ai/schemastery": "^3.20.1"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-tool-fs-search": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-workspace-changes": {
       "optional": true
     }
   },
