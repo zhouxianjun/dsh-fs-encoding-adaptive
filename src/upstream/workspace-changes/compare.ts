@@ -1,4 +1,4 @@
-// Synced from @deepseek-ai/dsh-workspace-changes@0.3.0-rc.5 src/compare.ts (MIT; see LICENSE).
+// Synced from @deepseek-ai/dsh-workspace-changes@0.4.0-rc.2 src/compare.ts (MIT; see LICENSE).
 // Deviations: .js imports, repository formatting, and public types from @deepseek-ai/dsh-workspace-changes.
 /** Line comparison of two whole-file texts, bounded by a timeout that degrades to whole-file replacement. */
 import { structuredPatch } from 'diff';

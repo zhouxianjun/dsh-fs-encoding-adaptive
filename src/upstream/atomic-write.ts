@@ -1,7 +1,7 @@
 /**
  * Atomic raw-byte publication and stat-paired byte reads modeled after
- * `@deepseek-ai/dsh-util-file-operations@0.3.0-rc.5` (`src/index.ts`, used by
- * `@deepseek-ai/dsh-fs-local@0.3.0-rc.5`).
+ * `@deepseek-ai/dsh-util-file-operations@0.4.0-rc.2` (`src/index.ts`, used by
+ * `@deepseek-ai/dsh-fs-local@0.4.0-rc.2`).
  *
  * Unlike `fsio.ts`, version tokens (`FsVersion`) are never synthesized locally:
  * every `statFn` callback delegates to `FileSystem.stat(target)`, ensuring 100%
@@ -325,15 +325,20 @@ export async function writeBytesAtomic(
     stagingCreated = true;
     await fs.promises.chmod(tmpDir, 0o700);
 
-    fh = await fs.promises.open(tmpFile, 'wx', 0o600);
+    const newText =
+      modeToApply === undefined && !existingDestination && process.platform !== 'win32';
+    const createMode = newText ? 0o644 : 0o600;
+    fh = await fs.promises.open(tmpFile, 'wx', createMode);
+    // Capture the host's masked mode while the file is empty. Keep the contents private until publication.
+    const finalMode = newText ? (await fh.stat()).mode & createMode : modeToApply;
     await fh.chmod(0o600);
     if (process.platform === 'win32' && existingDestination) {
       await copyFileDaclWin32(realPath, tmpFile);
     }
     await fh.writeFile(bytes, options.signal ? { signal: options.signal } : undefined);
     await fh.sync();
-    if (modeToApply !== undefined) {
-      await fh.chmod(modeToApply);
+    if (finalMode !== undefined) {
+      await fh.chmod(finalMode);
     }
     await fh.close();
     fh = undefined;

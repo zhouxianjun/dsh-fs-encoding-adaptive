@@ -1,4 +1,4 @@
-// Synced from @deepseek-ai/dsh-workspace-changes@0.3.0-rc.5 src/numstat.ts (MIT; see LICENSE).
+// Synced from @deepseek-ai/dsh-workspace-changes@0.4.0-rc.2 src/numstat.ts (MIT; see LICENSE).
 // Deviations: .js imports and repository formatting only.
 /** Parsing of `git diff-tree --numstat -z` output. */
 /** One `--numstat` record; paths are slash-separated and relative to the repository root. */

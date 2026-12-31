@@ -1,5 +1,6 @@
-// Synced from @deepseek-ai/dsh-workspace-changes@0.3.0-rc.5 src/capture.ts (MIT; see LICENSE).
-// Deviations: .js imports and repository formatting only.
+// Synced from @deepseek-ai/dsh-workspace-changes@0.4.0-rc.2 src/capture.ts (MIT; see LICENSE).
+// Deviations: .js imports, repository formatting, and inline BINARY_PROBE_BYTES check (identical to
+// `@deepseek-ai/dsh-util-text-detection` `isBinary`) so the plugin stays compatible with the 0.3.0-rc.4 peer floor.
 /**
  * Whole-file captures around file-tool edits: the content of a path before
  * the turn's first mutation of it and at turn end, stored content-addressed

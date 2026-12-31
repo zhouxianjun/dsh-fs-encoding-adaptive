@@ -1,4 +1,4 @@
-// Synced from @deepseek-ai/dsh-workspace-changes@0.3.0-rc.5 src/index.ts (MIT; see LICENSE).
+// Synced from @deepseek-ai/dsh-workspace-changes@0.4.0-rc.2 src/index.ts (MIT; see LICENSE).
 // Deviations: .js imports; public Config/name/inject and shared types come from the official
 // package entry; apply() activates through bridge.ts (bundle-patch guard, inherited bounds, decode handoff).
 /**

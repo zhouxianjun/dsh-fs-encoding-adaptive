@@ -1,4 +1,4 @@
-// Local addition to the synced @deepseek-ai/dsh-workspace-changes@0.3.0-rc.5 source (MIT; see LICENSE):
+// Local addition to the synced @deepseek-ai/dsh-workspace-changes@0.4.0-rc.2 source (MIT; see LICENSE):
 // activation, configuration inheritance, and decoding handoff for the encoding-aware replacement entry.
 //
 // The replacement activates only while this package's bundle patch disabled

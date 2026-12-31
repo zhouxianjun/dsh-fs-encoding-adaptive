@@ -1,4 +1,4 @@
-// Synced from @deepseek-ai/dsh-workspace-changes@0.3.0-rc.5 src/paths.ts (MIT; see LICENSE).
+// Synced from @deepseek-ai/dsh-workspace-changes@0.4.0-rc.2 src/paths.ts (MIT; see LICENSE).
 // Deviations: .js imports and repository formatting only.
 /** Path classification and display forms for changed files. */
 import { realpath } from 'node:fs/promises';

@@ -1,4 +1,4 @@
-// Synced from @deepseek-ai/dsh-workspace-changes@0.3.0-rc.5 src/git.ts (MIT; see LICENSE).
+// Synced from @deepseek-ai/dsh-workspace-changes@0.4.0-rc.2 src/git.ts (MIT; see LICENSE).
 // Deviations: .js imports; raw piped stdout for `git cat-file blob` so callers can decode bytes; blobText accepts an optional decoder.
 /** Git working-tree snapshots, tree diffs, and ignore checks through the subprocess capability. */
 import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -9,7 +9,7 @@ import { parseNumstat, type NumstatEntry } from './numstat.js';
 import { canonicalPath, isInside, toPosix } from './paths.js';
 
 /**
- * Local deviation from `@deepseek-ai/dsh-workspace-changes@0.3.0-rc.5`:
+ * Local deviation from `@deepseek-ai/dsh-workspace-changes@0.4.0-rc.2`:
  * `blobText` reads raw `git cat-file blob` bytes through a piped stdout so
  * non-UTF-8 content can be decoded by the active filesystem instead of the
  * subprocess capability's collected UTF-8 text. Everything else keeps the
@@ -148,7 +148,14 @@ export class GitRunner {
     const timeout = AbortSignal.timeout(this.limits.timeoutMs);
     const signal = AbortSignal.any([options.signal, timeout]);
     const handle = this.subprocess.spawn({
-      argv: [this.executable, ...args],
+      argv: [
+        this.executable,
+        '-c',
+        'core.hooksPath=/dev/null',
+        '-c',
+        'core.fsmonitor=false',
+        ...args,
+      ],
       cwd: options.cwd,
       stdio: {
         stdin: options.stdin === undefined ? 'ignore' : { data: options.stdin },
@@ -160,8 +167,9 @@ export class GitRunner {
       },
       graceMs: TERMINATE_GRACE_MS,
       signal,
-      // The subprocess credential scrub removes ambient GIT_CONFIG_KEY_n entries.
+      // GIT_CONFIG redirects only the config query. Both commands must read the same configuration.
       env: {
+        GIT_CONFIG: undefined,
         GIT_CONFIG_COUNT: '0',
         GIT_TERMINAL_PROMPT: '0',
         GIT_OPTIONAL_LOCKS: '0',
@@ -291,6 +299,129 @@ export async function locateGitWorkspace(
   return { root, gitDir, scratch: directory, env, excludes };
 }
 
+// Git config, attribute lookup and renormalization all fall back to file-tool captures on incomplete results.
+async function filterCommand(
+  git: GitRunner,
+  args: readonly string[],
+  options: GitRunOptions,
+): Promise<GitRunResult | null> {
+  try {
+    return await git.run(args, options);
+  } catch (error) {
+    if (options.signal.aborted) {
+      throw error;
+    }
+    return null;
+  }
+}
+
+// Query both scopes together so includes keep their originating scope.
+async function repositoryFilters(
+  git: GitRunner,
+  options: GitRunOptions,
+): Promise<Set<string> | null> {
+  const flags = ['--null', '--name-only', '--includes', '--list'];
+  const keys = await filterCommand(git, ['config', '--show-scope', ...flags], options);
+  // Before Git 2.26 only proceed if the local configuration needs no driver or worktree lookup.
+  if (keys?.exitCode === 129) {
+    const local = await filterCommand(git, ['config', '--local', ...flags], options);
+    if (local?.exitCode !== 0 || local.truncated || !local.stdout.endsWith('\0')) {
+      return null;
+    }
+    if (
+      local.stdout
+        .split('\0')
+        .some((key) => key.startsWith('filter.') || key === 'extensions.worktreeconfig')
+    ) {
+      return null;
+    }
+    return new Set();
+  }
+  if (keys?.exitCode !== 0 || keys.truncated || !keys.stdout) {
+    return null;
+  }
+  const fields = keys.stdout.split('\0');
+  if (fields.pop() !== '') {
+    return null;
+  }
+  const drivers = new Set<string>();
+  for (let i = 0; i < fields.length; i += 2) {
+    const key = fields[i + 1];
+    if (!key) {
+      return null;
+    }
+    if (fields[i] !== 'local' && fields[i] !== 'worktree') {
+      continue;
+    }
+    const driver = /^filter\.(.+)\.[^.]+$/su.exec(key)?.[1];
+    if (driver === undefined) {
+      continue;
+    }
+    // A lossy name or a key containing the -c delimiter cannot round-trip through argv.
+    if (/[=\uFFFD]/u.test(driver)) {
+      return null;
+    }
+    drivers.add(driver);
+  }
+  return drivers;
+}
+
+// The copied index can reuse filtered blobs even with the driver disabled. Git's attr:filter=value
+// pathspec rejects dots in driver names, so select by attribute presence and match exact values here.
+async function renormalize(
+  git: GitRunner,
+  options: GitRunOptions,
+  overrides: readonly string[],
+  drivers: Set<string>,
+): Promise<boolean> {
+  const files = await filterCommand(
+    git,
+    [...overrides, 'ls-files', '-z', '--', ':(exclude,attr:!filter)'],
+    options,
+  );
+  if (files?.exitCode !== 0 || files.truncated || files.stdout.includes('\uFFFD')) {
+    return false;
+  }
+  if (!files.stdout) {
+    return true;
+  }
+  const attrs = await filterCommand(git, [...overrides, 'check-attr', '-z', '--stdin', 'filter'], {
+    ...options,
+    stdin: files.stdout,
+  });
+  if (attrs?.exitCode !== 0 || attrs.truncated || attrs.stdout.includes('\uFFFD')) {
+    return false;
+  }
+  const listed = files.stdout.split('\0');
+  const fields = attrs.stdout.split('\0');
+  if (listed.pop() !== '' || fields.pop() !== '' || fields.length !== 3 * listed.length) {
+    return false;
+  }
+  const paths: string[] = [];
+  for (const [i, filePath] of listed.entries()) {
+    const driver = fields[3 * i + 2];
+    if (fields[3 * i] !== filePath || fields[3 * i + 1] !== 'filter' || driver === undefined) {
+      return false;
+    }
+    if (drivers.has(driver)) {
+      paths.push(filePath);
+    }
+  }
+  if (!paths.length) {
+    return true;
+  }
+  const args = [
+    ...overrides,
+    '--literal-pathspecs',
+    'add',
+    '--renormalize',
+    '--pathspec-from-file=-',
+    '--pathspec-file-nul',
+  ];
+  const refreshed = await filterCommand(git, args, { ...options, stdin: `${paths.join('\0')}\0` });
+  return refreshed?.exitCode === 0;
+}
+
 /**
  * Write the complete work tree, including untracked and modified files but
  * not ignored ones, as a tree object through a private index seeded from the
@@ -300,13 +431,13 @@ export async function locateGitWorkspace(
  * @param git - command runner.
  * @param workspace - addressed repository.
  * @param signal - cancellation.
- * @returns the tree object id.
+ * @returns the tree object id, or null if the repository filters could not be identified or their files refreshed.
  */
 export async function snapshotTree(
   git: GitRunner,
   workspace: GitWorkspace,
   signal: AbortSignal,
-): Promise<string> {
+): Promise<string | null> {
   const scratch = await mkdtemp(join(workspace.scratch, 'index-'));
   try {
     const index = join(scratch, 'index');
@@ -317,24 +448,40 @@ export async function snapshotTree(
       }
     });
     const env = { ...workspace.env, GIT_INDEX_FILE: index };
+    const options: GitRunOptions = { cwd: workspace.root, env, signal };
+    const drivers = await repositoryFilters(git, options);
+    if (drivers === null) {
+      return null;
+    }
+    const overrides = [...drivers].flatMap((name) => [
+      '-c',
+      `filter.${name}.clean=`,
+      '-c',
+      `filter.${name}.smudge=`,
+      '-c',
+      `filter.${name}.process=`,
+      '-c',
+      `filter.${name}.required=false`,
+    ]);
     // `--ignore-errors` skips unreadable files and reports them through exit code 1; the index is still complete.
     const pathspec =
       workspace.excludes.length === 0
         ? []
         : ['--', '.', ...workspace.excludes.map((path) => `:(exclude)${path}`)];
-    const added = await git.run(['add', '--all', '--ignore-errors', ...pathspec], {
-      cwd: workspace.root,
-      env,
-      signal,
-    });
+    const added = await git.run(
+      [...overrides, 'add', '--all', '--ignore-errors', ...pathspec],
+      options,
+    );
     /* v8 ignore next -- git reports a skipped unreadable file only on hosts whose permissions the tests can revoke. */
     if (added.exitCode !== 1) {
       ok(added, `git add in ${workspace.root}`);
     }
-    return ok(
-      await git.run(['write-tree'], { cwd: workspace.root, env, signal }),
-      'git write-tree',
-    ).stdout.trim();
+    // Stage deletions first so renormalization only visits paths that still exist.
+    if (drivers.size > 0 && !(await renormalize(git, options, overrides, drivers))) {
+      return null;
+    }
+    // write-tree can recheck file content when index timestamps are ambiguous.
+    return ok(await git.run([...overrides, 'write-tree'], options), 'git write-tree').stdout.trim();
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
